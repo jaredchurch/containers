@@ -30,11 +30,19 @@ check_prerequisites() {
         exit 1
     fi
 
-    if touch "$PAT_FILE" 2>/dev/null; then
-        echo "Warning: $PAT_FILE is writable; mount it read-only for security." >&2
-    else
-        echo "OK: $PAT_FILE is read-only"
+    # Inspect the containing mount without touching the secret file or
+    # changing its metadata. The PAT must be supplied through a read-only mount.
+    if ! MOUNT_OPTIONS=$(findmnt -n -o OPTIONS --target "$PAT_FILE" 2>/dev/null); then
+        echo "Error: unable to determine mount options for $PAT_FILE." >&2
+        exit 1
     fi
+    case ",$MOUNT_OPTIONS," in
+        *,ro,*) echo "OK: $PAT_FILE is on a read-only mount" ;;
+        *)
+            echo "Error: $PAT_FILE is on a writable mount; mount the PAT read-only." >&2
+            exit 1
+            ;;
+    esac
 
     if runuser -u ubuntu -- test -r "$PAT_FILE"; then
         echo "Error: the runner user can read $PAT_FILE. Restrict the host file permissions (for example, root-owned mode 0400)." >&2
