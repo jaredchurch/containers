@@ -1,96 +1,164 @@
 #!/bin/sh
 
 # GitHub Actions Self-Hosted Runner - Entrypoint Script
-# Handles runner registration and startup
+# Ephemeral runners are removed by GitHub after one job (or after 1 day
+# without connecting). Always obtain a fresh registration on container start.
 
-set -ex
+set -eu
 
-# Validates that required files and environment variables are present
+PAT_FILE=${PAT_FILE:-/tmp/pat}
+RUNNER_DIR=${RUNNER_DIR:-/actions-runner}
+AIRFLOW_REPO_PATH=${AIRFLOW_REPO_PATH:-/mnt/airflow_repo}
+MAX_REGISTER_ATTEMPTS=${MAX_REGISTER_ATTEMPTS:-5}
+RETRY_DELAY_SECONDS=${RETRY_DELAY_SECONDS:-5}
+
+log() {
+    echo "[$(date)]: $*"
+}
+
 check_prerequisites() {
-    # Check PAT file exists
-    if [ ! -f "$PAT_FILE" ]; then
-        echo "Error: $PAT_FILE file not found. Ensure PAT is mounted."
+    if [ ! -f "$PAT_FILE" ] || [ ! -r "$PAT_FILE" ]; then
+        echo "Error: $PAT_FILE is missing or unreadable. Ensure the PAT is mounted." >&2
         exit 1
     fi
 
-    # Check PAT file is readable
-    if [ ! -r "$PAT_FILE" ]; then
-        echo "Warning: $PAT_FILE is not readable"
-        exit 1
-    fi
-
-    # Test if mounted read-only by attempting touch
     if touch "$PAT_FILE" 2>/dev/null; then
-        echo "Warning: $PAT_FILE is writable - ensure it is mounted read-only for security"
+        echo "Warning: $PAT_FILE is writable; mount it read-only for security." >&2
     else
         echo "OK: $PAT_FILE is read-only"
     fi
 
-    # Check GITHUB_ORG is set
-    if [ -z "$GITHUB_ORG" ]; then
-        echo "Error: GITHUB_ORG environment variable is required."
+    if [ -z "${GITHUB_ORG:-}" ]; then
+        echo "Error: GITHUB_ORG environment variable is required." >&2
+        exit 1
+    fi
+
+    if [ ! -x "$RUNNER_DIR/config.sh" ] || [ ! -x "$RUNNER_DIR/run.sh" ]; then
+        echo "Error: runner software not found in $RUNNER_DIR." >&2
         exit 1
     fi
 }
 
-# Registers the runner with GitHub and configures it
-register_runner() {
-    set +x
-    # Read PAT and construct API request
-    PAT=$(cat "$PAT_FILE")
+request_registration_token() {
+    # Keep credentials and token responses out of logs.
+    PAT=$(tr -d '\r\n' < "$PAT_FILE")
+    if [ -z "$PAT" ]; then
+        echo "Error: PAT file is empty." >&2
+        return 1
+    fi
+
     URL="https://api.github.com/orgs/${GITHUB_ORG}/actions/runners/registration-token"
+    RESPONSE_FILE=$(mktemp)
+    HTTP_CODE=""
 
-    # Request registration token from GitHub API
-    TOKEN=$(curl -s -X POST \
-        -H "Authorization: token ${PAT}" \
-        -H "Accept: application/vnd.github.v3+json" \
-        "$URL" | jq -r '.token')
-
-    # Validate token was received
-    if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
-        echo "Error: Failed to get registration token from GitHub API"
-        exit 1
+    if HTTP_CODE=$(curl --silent --show-error --output "$RESPONSE_FILE" \
+        --write-out '%{http_code}' --request POST \
+        --header "Authorization: Bearer ${PAT}" \
+        --header "Accept: application/vnd.github+json" \
+        --header "X-GitHub-Api-Version: 2022-11-28" \
+        "$URL"); then
+        :
+    else
+        CURL_STATUS=$?
+        rm -f "$RESPONSE_FILE"
+        echo "Registration-token request failed (curl exit $CURL_STATUS)." >&2
+        return 1
     fi
-    
-    # Get runner name from hostname and configure runner
-    RUNNER_NAME=${HOSTNAME}
-    CONFIG_URL="https://github.com/${GITHUB_ORG}"
 
-    echo "[$(date)]: Registering runner: ${RUNNER_NAME}"
-    cd /actions-runner
-
-    ./config.sh --url "$CONFIG_URL" --unattended --replace --token "$TOKEN" --name "$RUNNER_NAME" --ephemeral --disableupdate
-    set -x
+    case "$HTTP_CODE" in
+        201)
+            TOKEN=$(jq -er '.token | select(type == "string" and length > 0)' "$RESPONSE_FILE" 2>/dev/null || true)
+            rm -f "$RESPONSE_FILE"
+            if [ -z "$TOKEN" ]; then
+                echo "GitHub returned HTTP 201 without a registration token." >&2
+                return 1
+            fi
+            ;;
+        429|5??)
+            echo "GitHub registration-token API returned HTTP $HTTP_CODE; will retry." >&2
+            rm -f "$RESPONSE_FILE"
+            return 1
+            ;;
+        *)
+            echo "GitHub registration-token API returned HTTP $HTTP_CODE; check PAT permissions and organisation access." >&2
+            rm -f "$RESPONSE_FILE"
+            return 2
+            ;;
+    esac
 }
 
-# Main entrypoint logic
+register_runner() {
+    ATTEMPT=1
+    while [ "$ATTEMPT" -le "$MAX_REGISTER_ATTEMPTS" ]; do
+        log "Requesting fresh runner registration (attempt $ATTEMPT/$MAX_REGISTER_ATTEMPTS)..."
+
+        if request_registration_token; then
+            RUNNER_NAME=${HOSTNAME:-$(hostname)}
+            CONFIG_URL="https://github.com/${GITHUB_ORG}"
+
+            # GitHub documents deleting .runner to allow a previously configured
+            # runner directory to be registered again. Do not wipe the runner
+            # installation, work tools, or unrelated files.
+            rm -f "$RUNNER_DIR/.runner"
+
+            if (cd "$RUNNER_DIR" && ./config.sh --url "$CONFIG_URL" --unattended \
+                --replace --token "$TOKEN" --name "$RUNNER_NAME" \
+                --ephemeral --disableupdate); then
+                unset PAT TOKEN
+                log "Runner registered successfully as $RUNNER_NAME."
+                return 0
+            fi
+            unset TOKEN
+            echo "Runner configuration failed; a fresh token will be requested." >&2
+        else
+            REQUEST_STATUS=$?
+            if [ "$REQUEST_STATUS" -eq 2 ]; then
+                unset PAT
+                return 1
+            fi
+        fi
+
+        if [ "$ATTEMPT" -lt "$MAX_REGISTER_ATTEMPTS" ]; then
+            DELAY=$((RETRY_DELAY_SECONDS * (2 ** (ATTEMPT - 1))))
+            [ "$DELAY" -le 60 ] || DELAY=60
+            log "Retrying registration in ${DELAY}s."
+            sleep "$DELAY"
+        fi
+        ATTEMPT=$((ATTEMPT + 1))
+    done
+
+    unset PAT TOKEN
+    echo "Error: unable to register runner after $MAX_REGISTER_ATTEMPTS attempts." >&2
+    return 1
+}
+
 main() {
-    echo ""
     echo ""
     echo "####################### Starting Container #######################"
     python3 --version
     whoami
 
-    # Validate prerequisites
     check_prerequisites
 
-    # Register runner if not already registered
-    if [ ! -f ./.runner ]; then
-        echo "[$(date)]: Register Runner"
-        register_runner
+    # A .runner file is only local state. GitHub automatically deletes
+    # ephemeral registrations after a job and after one day disconnected.
+    # Never trust a persisted .runner file across container starts.
+    if [ -f "$RUNNER_DIR/.runner" ]; then
+        log "Found previous local runner state; refreshing registration."
     else
-        echo "[$(date)]: Runner already Registered"
+        log "No existing runner configuration; registering."
     fi
 
-    # Start the runner listener
-    echo "[$(date)]: Ensure airflow_repo is writable..."
-    sudo chown -R ubuntu:ubuntu /mnt/airflow_repo 2>/dev/null || true
+    register_runner
 
-    echo "[$(date)]: Start Listener..."
-    /actions-runner/run.sh
+    if [ -d "$AIRFLOW_REPO_PATH" ]; then
+        log "Ensure airflow_repo is writable..."
+        sudo chown -R ubuntu:ubuntu "$AIRFLOW_REPO_PATH" 2>/dev/null || true
+    fi
+
+    log "Starting ephemeral runner listener..."
+    cd "$RUNNER_DIR"
+    exec ./run.sh
 }
 
-# Execute main function
 main "$@"
-
-### End of File
