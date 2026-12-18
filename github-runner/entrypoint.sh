@@ -136,6 +136,11 @@ register_runner() {
             # installation, work tools, or unrelated files.
             rm -f "$RUNNER_DIR/.runner"
 
+            # The upstream Runner.Listener configuration interface documents
+            # --token as a required string option and exposes no stdin/file or
+            # environment alternative. Keep this short-lived token only for
+            # this configuration invocation; the listener uses its generated
+            # credentials after configuration completes.
             if (cd "$RUNNER_DIR" && runuser -u ubuntu -- ./config.sh --url "$CONFIG_URL" --unattended \
                 --replace --token "$TOKEN" --name "$RUNNER_NAME" \
                 --ephemeral --disableupdate); then
