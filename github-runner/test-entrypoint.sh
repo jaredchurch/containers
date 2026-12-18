@@ -1,7 +1,17 @@
 #!/bin/sh
-# Entrypoint integration tests. All GitHub/API and runner operations are mocked.
+# Entrypoint tests. GitHub/API and runner commands are mocked, but the PAT
+# permission boundary is exercised with the real ubuntu account and runuser.
 
 set -eu
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Run this test as root (CI invokes it with sudo)." >&2
+    exit 1
+fi
+
+if ! id ubuntu >/dev/null 2>&1; then
+    useradd --system --no-create-home --shell /usr/sbin/nologin ubuntu
+fi
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 TMP_DIR=$(mktemp -d)
@@ -9,8 +19,12 @@ trap 'rm -rf "$TMP_DIR"' EXIT HUP INT TERM
 
 mkdir -p "$TMP_DIR/bin" "$TMP_DIR/runner"
 printf 'test-pat\n' > "$TMP_DIR/pat"
-chmod 600 "$TMP_DIR/pat"
+chown root:root "$TMP_DIR/pat"
+chmod 400 "$TMP_DIR/pat"
+chown ubuntu:ubuntu "$TMP_DIR/runner"
+chmod 700 "$TMP_DIR/runner"
 printf 'stale-registration\n' > "$TMP_DIR/runner/.runner"
+chown ubuntu:ubuntu "$TMP_DIR/runner/.runner"
 
 cat > "$TMP_DIR/bin/curl" <<'MOCK'
 #!/bin/sh
@@ -53,17 +67,15 @@ fi
 printf '%s' "$HTTP_CODE"
 MOCK
 
-cat > "$TMP_DIR/bin/runuser" <<'MOCK'
+cat > "$TMP_DIR/bin/findmnt" <<'MOCK'
 #!/bin/sh
-[ "$1" = "-u" ] && shift 2
-[ "$1" = "--" ] && shift
-if [ "$1" = "test" ] && [ "$2" = "-r" ]; then
-    # Model the real permission check: normally ubuntu cannot read the PAT;
-    # the negative test flips this to prove the entrypoint fails closed.
-    [ "${MOCK_UBUNTU_CAN_READ_PAT:-0}" = "1" ] && exit 0
-    exit 1
-fi
-exec "$@"
+[ "${MOCK_FINDMNT_FAIL:-0}" = "1" ] && exit 1
+echo "${MOCK_MOUNT_OPTIONS:-ro,relatime}"
+MOCK
+
+cat > "$TMP_DIR/bin/python3" <<'MOCK'
+#!/bin/sh
+echo "Python 3 test"
 MOCK
 
 cat > "$TMP_DIR/runner/config.sh" <<'MOCK'
@@ -78,23 +90,13 @@ cat > "$TMP_DIR/runner/run.sh" <<'MOCK'
 printf 'listener-started\n' > "$LISTENER_FILE"
 MOCK
 
-cat > "$TMP_DIR/bin/python3" <<'MOCK'
-#!/bin/sh
-echo "Python 3 test"
-MOCK
-
-cat > "$TMP_DIR/bin/id" <<'MOCK'
-#!/bin/sh
-echo 0
-MOCK
-
-cat > "$TMP_DIR/bin/findmnt" <<'MOCK'
-#!/bin/sh
-[ "${MOCK_FINDMNT_FAIL:-0}" = "1" ] && exit 1
-echo "${MOCK_MOUNT_OPTIONS:-ro,relatime}"
-MOCK
-
 chmod +x "$TMP_DIR/bin/"* "$TMP_DIR/runner/config.sh" "$TMP_DIR/runner/run.sh"
+chown ubuntu:ubuntu "$TMP_DIR/runner/config.sh" "$TMP_DIR/runner/run.sh"
+
+# Files written by the mocked runner account.
+: > "$TMP_DIR/config-args"
+: > "$TMP_DIR/listener"
+chmod 666 "$TMP_DIR/config-args" "$TMP_DIR/listener"
 
 run_entrypoint() {
     env \
@@ -126,6 +128,12 @@ expect_failure() {
     fi
 }
 
+# Real permission boundary: root-owned 0400 PAT is unreadable by ubuntu.
+if runuser -u ubuntu -- test -r "$TMP_DIR/pat"; then
+    echo "FAIL: ubuntu unexpectedly read root-owned mode-0400 PAT." >&2
+    exit 1
+fi
+
 # Happy path includes a transient 500 followed by successful registration.
 run_entrypoint \
     "CURL_CALLS_FILE=$TMP_DIR/success.calls" \
@@ -145,6 +153,17 @@ grep -Fq 'Authorization: Bearer test-pat' "$TMP_DIR/curl-config"
 grep -q '^600$' "$TMP_DIR/curl-header-mode"
 grep -q '^2$' "$TMP_DIR/success.calls"
 
+# Loosen the actual file permissions: the real ubuntu process can now read it.
+chmod 444 "$TMP_DIR/pat"
+if ! runuser -u ubuntu -- test -r "$TMP_DIR/pat"; then
+    echo "FAIL: expected ubuntu to read mode-0444 PAT." >&2
+    exit 1
+fi
+expect_failure runner-can-read-pat
+grep -q 'the runner user can read' "$TMP_DIR/runner-can-read-pat.log"
+[ ! -f "$TMP_DIR/runner-can-read-pat.calls" ]
+chmod 400 "$TMP_DIR/pat"
+
 # A writable or uninspectable PAT mount must fail before any API request.
 expect_failure writable-mount "MOCK_MOUNT_OPTIONS=rw,relatime"
 grep -q 'writable mount' "$TMP_DIR/writable-mount.log"
@@ -153,12 +172,6 @@ grep -q 'writable mount' "$TMP_DIR/writable-mount.log"
 expect_failure unknown-mount "MOCK_FINDMNT_FAIL=1"
 grep -q 'unable to determine mount options' "$TMP_DIR/unknown-mount.log"
 [ ! -f "$TMP_DIR/unknown-mount.calls" ]
-
-# The entrypoint must fail closed if the unprivileged runner account can read
-# the PAT, even when the secret mount itself is read-only.
-expect_failure runner-can-read-pat "MOCK_UBUNTU_CAN_READ_PAT=1"
-grep -q 'the runner user can read' "$TMP_DIR/runner-can-read-pat.log"
-[ ! -f "$TMP_DIR/runner-can-read-pat.calls" ]
 
 # Authentication failures are non-retryable.
 expect_failure auth-failure "MOCK_HTTP_CODE=401"
@@ -171,6 +184,7 @@ grep -q '^2$' "$TMP_DIR/malformed-response.calls"
 
 expect_failure curl-failure "MOCK_CURL_FAIL=1"
 grep -q '^2$' "$TMP_DIR/curl-failure.calls"
+grep -q 'curl exit 7' "$TMP_DIR/curl-failure.log"
 
 expect_failure exhausted-retries "MOCK_HTTP_CODE=500"
 grep -q '^2$' "$TMP_DIR/exhausted-retries.calls"
@@ -179,4 +193,4 @@ grep -q '^2$' "$TMP_DIR/exhausted-retries.calls"
 expect_failure config-failure "MOCK_CONFIG_FAIL=1"
 grep -q '^2$' "$TMP_DIR/config-failure.calls"
 
-echo "PASS: lifecycle, transient retry, read-only mount enforcement, runner PAT isolation, authentication failure, malformed response, curl failure, retry exhaustion and configuration retry."
+echo "PASS: real ubuntu PAT permission boundary, lifecycle, transient retry, read-only mount enforcement, PAT isolation, authentication failure, malformed response, curl exit reporting, retry exhaustion and configuration retry."
