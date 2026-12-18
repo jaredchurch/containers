@@ -18,7 +18,7 @@ TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT HUP INT TERM
 
 mkdir -p "$TMP_DIR/bin" "$TMP_DIR/runner"
-printf 'test-pat\n' > "$TMP_DIR/pat"
+# Allow the unprivileged account to traverse the fixture directory; the PAT\n# itself remains protected by root ownership and mode 0400.\nchmod 755 "$TMP_DIR"\nprintf 'test-pat\n' > "$TMP_DIR/pat"
 chown root:root "$TMP_DIR/pat"
 chmod 400 "$TMP_DIR/pat"
 chown ubuntu:ubuntu "$TMP_DIR/runner"
