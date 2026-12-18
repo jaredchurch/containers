@@ -64,9 +64,12 @@ request_registration_token() {
     RESPONSE_FILE=$(mktemp)
     HTTP_CODE=""
 
-    if HTTP_CODE=$(curl --silent --show-error --output "$RESPONSE_FILE" \
+    # Feed the PAT to curl over stdin rather than a command-line argument.
+    # This prevents the credential appearing in process listings (for example,
+    # via /proc/<pid>/cmdline) while curl is running.
+    if HTTP_CODE=$(printf 'header = "Authorization: Bearer %s"\n' "$PAT" | \
+        curl --config - --silent --show-error --output "$RESPONSE_FILE" \
         --write-out '%{http_code}' --request POST \
-        --header "Authorization: Bearer ${PAT}" \
         --header "Accept: application/vnd.github+json" \
         --header "X-GitHub-Api-Version: 2022-11-28" \
         "$URL"); then
