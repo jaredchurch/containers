@@ -37,13 +37,13 @@ fi
 exec "$@"
 MOCK
 
-cat > "$TMP_DIR/bin/config.sh" <<'MOCK'
+cat > "$TMP_DIR/runner/config.sh" <<'MOCK'
 #!/bin/sh
 printf '%s\n' "$*" > "$CONFIG_ARGS_FILE"
 printf 'fresh-registration\n' > .runner
 MOCK
 
-cat > "$TMP_DIR/bin/run.sh" <<'MOCK'
+cat > "$TMP_DIR/runner/run.sh" <<'MOCK'
 #!/bin/sh
 printf 'listener-started\n' > "$LISTENER_FILE"
 MOCK
@@ -58,7 +58,7 @@ cat > "$TMP_DIR/bin/id" <<'MOCK'
 echo 0
 MOCK
 
-chmod +x "$TMP_DIR/bin/"*
+chmod +x "$TMP_DIR/bin/"* "$TMP_DIR/runner/config.sh" "$TMP_DIR/runner/run.sh"
 
 PATH="$TMP_DIR/bin:$PATH" \
 PAT_FILE="$TMP_DIR/pat" \
