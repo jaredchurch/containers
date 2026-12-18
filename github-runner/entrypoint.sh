@@ -53,7 +53,7 @@ check_prerequisites() {
 }
 
 request_registration_token() {
-    # Keep credentials and token responses out of logs.
+    # Keep credentials and token responses out of logs and process arguments.
     PAT=$(tr -d '\r\n' < "$PAT_FILE")
     if [ -z "$PAT" ]; then
         echo "Error: PAT file is empty." >&2
@@ -62,24 +62,35 @@ request_registration_token() {
 
     URL="https://api.github.com/orgs/${GITHUB_ORG}/actions/runners/registration-token"
     RESPONSE_FILE=$(mktemp)
+    HEADER_FILE=$(mktemp)
+    chmod 600 "$RESPONSE_FILE" "$HEADER_FILE"
     HTTP_CODE=""
 
-    # Feed the PAT to curl over stdin rather than a command-line argument.
-    # This prevents the credential appearing in process listings (for example,
-    # via /proc/<pid>/cmdline) while curl is running.
-    if HTTP_CODE=$(printf 'header = "Authorization: Bearer %s"\n' "$PAT" | \
-        curl --config - --silent --show-error --output "$RESPONSE_FILE" \
+    # Store the authorisation header in a private temporary file. Passing it
+    # with curl's @file syntax keeps the PAT out of argv and avoids generating
+    # curl configuration syntax from secret material.
+    if ! printf 'Authorization: Bearer %s\n' "$PAT" > "$HEADER_FILE"; then
+        rm -f "$HEADER_FILE" "$RESPONSE_FILE"
+        unset PAT
+        echo "Error: unable to prepare registration-token request." >&2
+        return 1
+    fi
+    unset PAT
+
+    if HTTP_CODE=$(curl --silent --show-error --output "$RESPONSE_FILE" \
         --write-out '%{http_code}' --request POST \
+        --header "@$HEADER_FILE" \
         --header "Accept: application/vnd.github+json" \
         --header "X-GitHub-Api-Version: 2022-11-28" \
         "$URL"); then
         :
     else
         CURL_STATUS=$?
-        rm -f "$RESPONSE_FILE"
+        rm -f "$HEADER_FILE" "$RESPONSE_FILE"
         echo "Registration-token request failed (curl exit $CURL_STATUS)." >&2
         return 1
     fi
+    rm -f "$HEADER_FILE"
 
     case "$HTTP_CODE" in
         201)
