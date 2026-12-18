@@ -108,9 +108,7 @@ if grep -Fq 'test-pat' "$TMP_DIR/curl-args"; then
     exit 1
 fi
 grep -Fq 'Authorization: Bearer test-pat' "$TMP_DIR/curl-config"
-grep -q '^600
- "$TMP_DIR/curl-header-mode"
-grep -q '^2
- "$TMP_DIR/curl-calls"
+grep -q '^600$' "$TMP_DIR/curl-header-mode"
+grep -q '^2$' "$TMP_DIR/curl-calls"
 
 echo "PASS: stale state refreshed; private header file used; transient API failure retried; listener started."
