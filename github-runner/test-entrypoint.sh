@@ -58,6 +58,9 @@ cat > "$TMP_DIR/bin/runuser" <<'MOCK'
 [ "$1" = "-u" ] && shift 2
 [ "$1" = "--" ] && shift
 if [ "$1" = "test" ] && [ "$2" = "-r" ]; then
+    # Model the real permission check: normally ubuntu cannot read the PAT;
+    # the negative test flips this to prove the entrypoint fails closed.
+    [ "${MOCK_UBUNTU_CAN_READ_PAT:-0}" = "1" ] && exit 0
     exit 1
 fi
 exec "$@"
@@ -151,6 +154,12 @@ expect_failure unknown-mount "MOCK_FINDMNT_FAIL=1"
 grep -q 'unable to determine mount options' "$TMP_DIR/unknown-mount.log"
 [ ! -f "$TMP_DIR/unknown-mount.calls" ]
 
+# The entrypoint must fail closed if the unprivileged runner account can read
+# the PAT, even when the secret mount itself is read-only.
+expect_failure runner-can-read-pat "MOCK_UBUNTU_CAN_READ_PAT=1"
+grep -q 'the runner user can read' "$TMP_DIR/runner-can-read-pat.log"
+[ ! -f "$TMP_DIR/runner-can-read-pat.calls" ]
+
 # Authentication failures are non-retryable.
 expect_failure auth-failure "MOCK_HTTP_CODE=401"
 grep -q '^1$' "$TMP_DIR/auth-failure.calls"
@@ -170,4 +179,4 @@ grep -q '^2$' "$TMP_DIR/exhausted-retries.calls"
 expect_failure config-failure "MOCK_CONFIG_FAIL=1"
 grep -q '^2$' "$TMP_DIR/config-failure.calls"
 
-echo "PASS: lifecycle, transient retry, read-only mount enforcement, authentication failure, malformed response, curl failure, retry exhaustion and configuration retry."
+echo "PASS: lifecycle, transient retry, read-only mount enforcement, runner PAT isolation, authentication failure, malformed response, curl failure, retry exhaustion and configuration retry."
