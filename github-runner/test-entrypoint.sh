@@ -79,9 +79,16 @@ cat > "$TMP_DIR/bin/id" <<'MOCK'
 echo 0
 MOCK
 
+cat > "$TMP_DIR/bin/findmnt" <<'MOCK'
+#!/bin/sh
+[ "${MOCK_MOUNT_OPTIONS:-ro,relatime}" = "ro,relatime" ] || exit 1
+echo "${MOCK_MOUNT_OPTIONS:-ro,relatime}"
+MOCK
+
 chmod +x "$TMP_DIR/bin/"* "$TMP_DIR/runner/config.sh" "$TMP_DIR/runner/run.sh"
 
 PATH="$TMP_DIR/bin:$PATH" \
+MOCK_MOUNT_OPTIONS="ro,relatime" \
 PAT_FILE="$TMP_DIR/pat" \
 RUNNER_DIR="$TMP_DIR/runner" \
 AIRFLOW_REPO_PATH="$TMP_DIR/nonexistent-airflow" \
