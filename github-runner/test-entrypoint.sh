@@ -16,17 +16,36 @@ printf 'stale-registration\n' > "$TMP_DIR/runner/.runner"
 cat > "$TMP_DIR/bin/curl" <<'MOCK'
 #!/bin/sh
 OUTPUT=""
+HEADER_FILE=""
 printf '%s\n' "$@" > "$CURL_ARGS_FILE"
-cat > "$CURL_CONFIG_FILE"
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --output) OUTPUT=$2; shift 2 ;;
+        --header)
+            case "$2" in
+                @*) HEADER_FILE=${2#@} ;;
+            esac
+            shift 2
+            ;;
         --write-out) shift 2 ;;
         *) shift ;;
     esac
 done
-printf '{"token":"mock-registration-token"}' > "$OUTPUT"
-printf '201'
+if [ -n "$HEADER_FILE" ]; then
+    cat "$HEADER_FILE" > "$CURL_CONFIG_FILE"
+    stat -c '%a' "$HEADER_FILE" > "$CURL_HEADER_MODE_FILE"
+fi
+CALLS=0
+[ ! -f "$CURL_CALLS_FILE" ] || CALLS=$(cat "$CURL_CALLS_FILE")
+CALLS=$((CALLS + 1))
+printf '%s' "$CALLS" > "$CURL_CALLS_FILE"
+if [ "$CALLS" -eq 1 ] && [ -n "${MOCK_FIRST_HTTP_CODE:-}" ]; then
+    printf '{"message":"temporary failure"}' > "$OUTPUT"
+    printf '%s' "$MOCK_FIRST_HTTP_CODE"
+else
+    printf '{"token":"mock-registration-token"}' > "$OUTPUT"
+    printf '201'
+fi
 MOCK
 
 cat > "$TMP_DIR/bin/runuser" <<'MOCK'
@@ -70,6 +89,9 @@ CONFIG_ARGS_FILE="$TMP_DIR/config-args" \
 LISTENER_FILE="$TMP_DIR/listener" \
 CURL_ARGS_FILE="$TMP_DIR/curl-args" \
 CURL_CONFIG_FILE="$TMP_DIR/curl-config" \
+CURL_CALLS_FILE="$TMP_DIR/curl-calls" \
+CURL_HEADER_MODE_FILE="$TMP_DIR/curl-header-mode" \
+MOCK_FIRST_HTTP_CODE=500 \
 GITHUB_ORG="air-ltd" \
 HOSTNAME="runner-test-1" \
 RETRY_DELAY_SECONDS=0 \
@@ -86,5 +108,9 @@ if grep -Fq 'test-pat' "$TMP_DIR/curl-args"; then
     exit 1
 fi
 grep -Fq 'Authorization: Bearer test-pat' "$TMP_DIR/curl-config"
+grep -q '^600
+ "$TMP_DIR/curl-header-mode"
+grep -q '^2
+ "$TMP_DIR/curl-calls"
 
-echo "PASS: stale state refreshed; PAT absent from process arguments; listener started."
+echo "PASS: stale state refreshed; private header file used; transient API failure retried; listener started."
