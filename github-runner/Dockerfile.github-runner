@@ -17,13 +17,13 @@ RUN ln -fs /usr/share/zoneinfo/Pacific/Auckland /etc/localtime \
 RUN apt-get update && \
     apt-get upgrade -y && \
     apt-get install -y \
-	    jq \
+        jq \
         curl \
         libdigest-sha-perl \
         wget \
         apt-transport-https \
         software-properties-common \
-        sudo \
+        util-linux \
         python3-full \
         pip && \
     rm -rf /var/lib/apt/lists/*
@@ -46,8 +46,7 @@ RUN mkdir -p /actions-runner && \
 
 RUN groupadd -g ${PGID} ubuntu && \
     useradd -u ${PUID} -g ubuntu -m -s /bin/bash ubuntu && \
-    chown -R ubuntu:ubuntu /actions-runner && \
-    echo 'ubuntu ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers
+    chown -R ubuntu:ubuntu /actions-runner
 
 RUN . /etc/os-release && \
     MS_PKG_URL="https://packages.microsoft.com/config/${ID}/${VERSION_ID}/packages-microsoft-prod.deb" && \
@@ -61,11 +60,11 @@ RUN . /etc/os-release && \
 COPY ./entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-USER ubuntu
+# Entrypoint needs root to read the registration PAT and set shared-volume
+# ownership. It explicitly drops privileges before running config.sh/run.sh.
+USER root
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
     CMD pgrep -f "Runner.Listener" > /dev/null || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]
-
-### End of File

@@ -3,6 +3,9 @@
 # GitHub Actions Self-Hosted Runner - Entrypoint Script
 # Ephemeral runners are removed by GitHub after one job (or after 1 day
 # without connecting). Always obtain a fresh registration on container start.
+#
+# This entrypoint runs as root only for secret handling and volume ownership.
+# The runner and workflow jobs run as the unprivileged ubuntu user.
 
 set -eu
 
@@ -17,6 +20,11 @@ log() {
 }
 
 check_prerequisites() {
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "Error: entrypoint must start as root to protect the registration PAT." >&2
+        exit 1
+    fi
+
     if [ ! -f "$PAT_FILE" ] || [ ! -r "$PAT_FILE" ]; then
         echo "Error: $PAT_FILE is missing or unreadable. Ensure the PAT is mounted." >&2
         exit 1
@@ -26,6 +34,11 @@ check_prerequisites() {
         echo "Warning: $PAT_FILE is writable; mount it read-only for security." >&2
     else
         echo "OK: $PAT_FILE is read-only"
+    fi
+
+    if runuser -u ubuntu -- test -r "$PAT_FILE"; then
+        echo "Error: the runner user can read $PAT_FILE. Restrict the host file permissions (for example, root-owned mode 0400)." >&2
+        exit 1
     fi
 
     if [ -z "${GITHUB_ORG:-}" ]; then
@@ -101,7 +114,7 @@ register_runner() {
             # installation, work tools, or unrelated files.
             rm -f "$RUNNER_DIR/.runner"
 
-            if (cd "$RUNNER_DIR" && ./config.sh --url "$CONFIG_URL" --unattended \
+            if (cd "$RUNNER_DIR" && runuser -u ubuntu -- ./config.sh --url "$CONFIG_URL" --unattended \
                 --replace --token "$TOKEN" --name "$RUNNER_NAME" \
                 --ephemeral --disableupdate); then
                 unset PAT TOKEN
@@ -136,7 +149,7 @@ main() {
     echo ""
     echo "####################### Starting Container #######################"
     python3 --version
-    whoami
+    log "Entrypoint running as root; runner jobs will run as ubuntu."
 
     check_prerequisites
 
@@ -153,12 +166,12 @@ main() {
 
     if [ -d "$AIRFLOW_REPO_PATH" ]; then
         log "Ensure airflow_repo is writable..."
-        sudo chown -R ubuntu:ubuntu "$AIRFLOW_REPO_PATH" 2>/dev/null || true
+        chown -R ubuntu:ubuntu "$AIRFLOW_REPO_PATH" 2>/dev/null || true
     fi
 
-    log "Starting ephemeral runner listener..."
+    log "Starting ephemeral runner listener as ubuntu..."
     cd "$RUNNER_DIR"
-    exec ./run.sh
+    exec runuser -u ubuntu -- ./run.sh
 }
 
 main "$@"

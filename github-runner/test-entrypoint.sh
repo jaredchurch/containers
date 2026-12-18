@@ -10,6 +10,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT HUP INT TERM
 
 mkdir -p "$TMP_DIR/bin" "$TMP_DIR/runner"
 printf 'test-pat\n' > "$TMP_DIR/pat"
+chmod 600 "$TMP_DIR/pat"
 printf 'stale-registration\n' > "$TMP_DIR/runner/.runner"
 
 cat > "$TMP_DIR/bin/curl" <<'MOCK'
@@ -24,6 +25,16 @@ while [ "$#" -gt 0 ]; do
 done
 printf '{"token":"mock-registration-token"}' > "$OUTPUT"
 printf '201'
+MOCK
+
+cat > "$TMP_DIR/bin/runuser" <<'MOCK'
+#!/bin/sh
+[ "$1" = "-u" ] && shift 2
+[ "$1" = "--" ] && shift
+if [ "$1" = "test" ] && [ "$2" = "-r" ]; then
+    exit 1
+fi
+exec "$@"
 MOCK
 
 cat > "$TMP_DIR/bin/config.sh" <<'MOCK'
@@ -42,14 +53,9 @@ cat > "$TMP_DIR/bin/python3" <<'MOCK'
 echo "Python 3 test"
 MOCK
 
-cat > "$TMP_DIR/bin/whoami" <<'MOCK'
+cat > "$TMP_DIR/bin/id" <<'MOCK'
 #!/bin/sh
-echo "runner-test"
-MOCK
-
-cat > "$TMP_DIR/bin/sudo" <<'MOCK'
-#!/bin/sh
-exit 0
+echo 0
 MOCK
 
 chmod +x "$TMP_DIR/bin/"*
@@ -72,4 +78,4 @@ grep -q -- '--disableupdate' "$TMP_DIR/config-args"
 grep -q -- '--replace' "$TMP_DIR/config-args"
 grep -q '^listener-started$' "$TMP_DIR/listener"
 
-echo "PASS: stale local state was refreshed and ephemeral listener started."
+echo "PASS: stale state refreshed; PAT protected from runner user; listener started."
