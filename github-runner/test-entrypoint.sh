@@ -81,6 +81,13 @@ grep -q -- '--ephemeral' "$TMP_DIR/config-args"
 grep -q -- '--disableupdate' "$TMP_DIR/config-args"
 grep -q -- '--replace' "$TMP_DIR/config-args"
 grep -q '^listener-started
+if grep -Fq 'test-pat' "$TMP_DIR/curl-args"; then
+    echo "FAIL: PAT appeared in curl command-line arguments." >&2
+    exit 1
+fi
+grep -Fq 'Authorization: Bearer test-pat' "$TMP_DIR/curl-config"
+
+echo "PASS: stale state refreshed; PAT absent from process arguments; listener started."
  "$TMP_DIR/listener"
 if grep -Fq 'test-pat' "$TMP_DIR/curl-args"; then
     echo "FAIL: PAT appeared in curl command-line arguments." >&2
