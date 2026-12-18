@@ -146,8 +146,15 @@ register_runner() {
         fi
 
         if [ "$ATTEMPT" -lt "$MAX_REGISTER_ATTEMPTS" ]; then
-            DELAY=$((RETRY_DELAY_SECONDS * (2 ** (ATTEMPT - 1))))
-            [ "$DELAY" -le 60 ] || DELAY=60
+            # POSIX sh arithmetic has no exponentiation operator. Build the
+            # capped exponential delay iteratively for dash/BusyBox portability.
+            DELAY=$RETRY_DELAY_SECONDS
+            BACKOFF_STEP=1
+            while [ "$BACKOFF_STEP" -lt "$ATTEMPT" ] && [ "$DELAY" -lt 60 ]; do
+                DELAY=$((DELAY * 2))
+                [ "$DELAY" -le 60 ] || DELAY=60
+                BACKOFF_STEP=$((BACKOFF_STEP + 1))
+            done
             log "Retrying registration in ${DELAY}s."
             sleep "$DELAY"
         fi
