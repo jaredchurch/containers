@@ -85,6 +85,8 @@ request_registration_token() {
     fi
     unset PAT
 
+    # Do not negate this command: $? in the else branch must retain curl's
+    # actual non-zero exit status for accurate diagnostics.
     if HTTP_CODE=$(curl --silent --show-error --output "$RESPONSE_FILE" \
         --write-out '%{http_code}' --request POST \
         --header "@$HEADER_FILE" \
