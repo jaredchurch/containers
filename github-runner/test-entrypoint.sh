@@ -99,6 +99,8 @@ MOCK
 
 cat > "$TMP_DIR/runner/run.sh" <<'MOCK'
 #!/bin/sh
+# The real runner startup script creates this helper in RUNNER_DIR.
+printf 'temporary-run-helper\n' > run-helper.sh
 printf 'listener-started\n' > "$LISTENER_FILE"
 MOCK
 
@@ -183,6 +185,8 @@ done
 [ "$(stat -c '%U' "$TMP_DIR/runner/bin/runner-sentinel")" = "root" ]
 [ "$(stat -c '%U' "$TMP_DIR/runner/config.sh")" = "root" ]
 [ "$(stat -c '%U' "$TMP_DIR/runner")" = "root" ]
+[ "$(stat -c '%G' "$TMP_DIR/runner")" = "ubuntu" ]
+[ "$(stat -c '%a' "$TMP_DIR/runner")" = "1775" ]
 if grep -Eq 'chown[[:space:]]+-R[[:space:]]+[^[:space:]]+[[:space:]]+"\$RUNNER_DIR"' "$SCRIPT_DIR/entrypoint.sh"; then
     echo "FAIL: entrypoint recursively changes runner installation ownership." >&2
     exit 1
@@ -197,6 +201,15 @@ if runuser -u ubuntu -- sh -c 'printf "job-tamper\\n" >> "$1"' sh "$TMP_DIR/runn
     echo "FAIL: ubuntu modified run.sh after registration." >&2
     exit 1
 fi
+# Sticky directory semantics: runner may create its run-helper.sh, but
+# cannot unlink a root-owned registration file.
+runuser -u ubuntu -- test -f "$TMP_DIR/runner/run-helper.sh"
+if runuser -u ubuntu -- rm "$TMP_DIR/runner/.runner" 2>/dev/null; then
+    echo "FAIL: ubuntu removed root-owned runner registration state." >&2
+    exit 1
+fi
+[ -f "$TMP_DIR/runner/.runner" ]
+
 runuser -u ubuntu -- test -w "$TMP_DIR/runner/_work"
 runuser -u ubuntu -- test -w "$TMP_DIR/runner/_diag"
 runuser -u ubuntu -- sh -c 'touch "$1/probe"' sh "$TMP_DIR/runner/_work"
