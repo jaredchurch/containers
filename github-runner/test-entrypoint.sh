@@ -104,7 +104,8 @@ MOCK
 
 chmod +x "$TMP_DIR/bin/"* "$TMP_DIR/runner/config.sh" "$TMP_DIR/runner/run.sh"
 chown root:root "$TMP_DIR/runner/config.sh" "$TMP_DIR/runner/run.sh"
-chmod 755 "$TMP_DIR/runner/config.sh" "$TMP_DIR/runner/run.sh"
+# The installation scripts are executable but never writable by the runner.
+chmod 555 "$TMP_DIR/runner/config.sh" "$TMP_DIR/runner/run.sh"
 
 # Files written by the mocked runner account.
 : > "$TMP_DIR/config-args"
