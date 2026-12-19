@@ -1,3 +1,4 @@
 # Agent Instructions
 
-- **NEVER** commit or push changes without explicit instructions for that particular commit.
+- Make and push commits on dedicated feature branches as needed to complete work requested by the user; do not require separate approval for each commit.
+- Do not push directly to the default branch or deploy to production unless the user explicitly requests that action.
