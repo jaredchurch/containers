@@ -24,10 +24,15 @@ chmod 755 "$TMP_DIR"
 printf 'test-pat\n' > "$TMP_DIR/pat"
 chown root:root "$TMP_DIR/pat"
 chmod 400 "$TMP_DIR/pat"
-chown ubuntu:ubuntu "$TMP_DIR/runner"
-chmod 700 "$TMP_DIR/runner"
+chown root:root "$TMP_DIR/runner"
+chmod 755 "$TMP_DIR/runner"
+mkdir -p "$TMP_DIR/runner/bin"
+printf 'protected-installation-file\n' > "$TMP_DIR/runner/bin/runner-sentinel"
+chown -R root:root "$TMP_DIR/runner/bin"
+chmod 755 "$TMP_DIR/runner/bin"
 printf 'stale-registration\n' > "$TMP_DIR/runner/.runner"
-chown ubuntu:ubuntu "$TMP_DIR/runner/.runner"
+chown root:root "$TMP_DIR/runner/.runner"
+chmod 600 "$TMP_DIR/runner/.runner"
 
 cat > "$TMP_DIR/bin/curl" <<'MOCK'
 #!/bin/sh
@@ -88,6 +93,8 @@ printf '%s\n' "$*" > "$CONFIG_ARGS_FILE"
 printf 'fresh-registration\n' > .runner
 printf 'runner-credential\n' > .credentials
 printf 'runner-private-key\n' > .credentials_rsaparams
+printf 'runner-env\n' > .env
+printf 'runner-path\n' > .path
 MOCK
 
 cat > "$TMP_DIR/runner/run.sh" <<'MOCK'
@@ -96,7 +103,8 @@ printf 'listener-started\n' > "$LISTENER_FILE"
 MOCK
 
 chmod +x "$TMP_DIR/bin/"* "$TMP_DIR/runner/config.sh" "$TMP_DIR/runner/run.sh"
-chown ubuntu:ubuntu "$TMP_DIR/runner/config.sh" "$TMP_DIR/runner/run.sh"
+chown root:root "$TMP_DIR/runner/config.sh" "$TMP_DIR/runner/run.sh"
+chmod 755 "$TMP_DIR/runner/config.sh" "$TMP_DIR/runner/run.sh"
 
 # Files written by the mocked runner account.
 : > "$TMP_DIR/config-args"
@@ -163,7 +171,7 @@ grep -q '^2$' "$TMP_DIR/success.calls"
 runuser -u ubuntu -- test -x "$TMP_DIR/runner/run.sh"
 runuser -u ubuntu -- test -r "$TMP_DIR/runner/.credentials"
 runuser -u ubuntu -- test -r "$TMP_DIR/runner/.credentials_rsaparams"
-for credential_file in .credentials .credentials_rsaparams; do
+for credential_file in .credentials .credentials_rsaparams .env .path; do
     if runuser -u ubuntu -- test -w "$TMP_DIR/runner/$credential_file"; then
         echo "FAIL: ubuntu can modify runner credential file $credential_file." >&2
         exit 1
@@ -171,7 +179,14 @@ for credential_file in .credentials .credentials_rsaparams; do
 done
 
 # The runner installation and registration state must be immutable to job code.
-for protected_file in config.sh run.sh .runner; do
+[ "$(stat -c '%U' "$TMP_DIR/runner/bin/runner-sentinel")" = "root" ]
+[ "$(stat -c '%U' "$TMP_DIR/runner/config.sh")" = "root" ]
+[ "$(stat -c '%U' "$TMP_DIR/runner")" = "root" ]
+if grep -Eq 'chown[[:space:]]+-R[[:space:]]+[^[:space:]]+[[:space:]]+"\$RUNNER_DIR"' "$SCRIPT_DIR/entrypoint.sh"; then
+    echo "FAIL: entrypoint recursively changes runner installation ownership." >&2
+    exit 1
+fi
+for protected_file in config.sh run.sh .runner .env .path; do
     if runuser -u ubuntu -- test -w "$TMP_DIR/runner/$protected_file"; then
         echo "FAIL: ubuntu can modify protected runner file $protected_file." >&2
         exit 1
