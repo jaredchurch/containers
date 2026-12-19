@@ -154,48 +154,7 @@ if grep -Fq 'test-pat' "$TMP_DIR/curl-args"; then
 fi
 grep -Fq 'Authorization: Bearer test-pat' "$TMP_DIR/curl-config"
 grep -q '^600$' "$TMP_DIR/curl-header-mode"
-grep -q '^2
-chmod 444 "$TMP_DIR/pat"
-if ! runuser -u ubuntu -- test -r "$TMP_DIR/pat"; then
-    echo "FAIL: expected ubuntu to read mode-0444 PAT." >&2
-    exit 1
-fi
-expect_failure runner-can-read-pat
-grep -q 'the runner user can read' "$TMP_DIR/runner-can-read-pat.log"
-[ ! -f "$TMP_DIR/runner-can-read-pat.calls" ]
-chmod 400 "$TMP_DIR/pat"
-
-# A writable or uninspectable PAT mount must fail before any API request.
-expect_failure writable-mount "MOCK_MOUNT_OPTIONS=rw,relatime"
-grep -q 'writable mount' "$TMP_DIR/writable-mount.log"
-[ ! -f "$TMP_DIR/writable-mount.calls" ]
-
-expect_failure unknown-mount "MOCK_FINDMNT_FAIL=1"
-grep -q 'unable to determine mount options' "$TMP_DIR/unknown-mount.log"
-[ ! -f "$TMP_DIR/unknown-mount.calls" ]
-
-# Authentication failures are non-retryable.
-expect_failure auth-failure "MOCK_HTTP_CODE=401"
-grep -q '^1$' "$TMP_DIR/auth-failure.calls"
-
-# Invalid/missing token response and curl transport failures are retried only
-# up to the configured attempt limit.
-expect_failure malformed-response "MOCK_BODY={not-json}"
-grep -q '^2$' "$TMP_DIR/malformed-response.calls"
-
-expect_failure curl-failure "MOCK_CURL_FAIL=1"
-grep -q '^2$' "$TMP_DIR/curl-failure.calls"
-grep -q 'curl exit 7' "$TMP_DIR/curl-failure.log"
-
-expect_failure exhausted-retries "MOCK_HTTP_CODE=500"
-grep -q '^2$' "$TMP_DIR/exhausted-retries.calls"
-
-# Failed runner configuration must obtain a fresh registration token.
-expect_failure config-failure "MOCK_CONFIG_FAIL=1"
-grep -q '^2$' "$TMP_DIR/config-failure.calls"
-
-echo "PASS: real ubuntu PAT permission boundary, lifecycle, transient retry, read-only mount enforcement, PAT isolation, authentication failure, malformed response, curl exit reporting, retry exhaustion and configuration retry."
- "$TMP_DIR/success.calls"
+grep -q '^2$' "$TMP_DIR/success.calls"
 
 # The runner installation and registration state must be immutable to job code.
 for protected_file in config.sh run.sh .runner; do
@@ -213,99 +172,15 @@ runuser -u ubuntu -- test -w "$TMP_DIR/runner/_diag"
 runuser -u ubuntu -- sh -c 'touch "$1/probe"' sh "$TMP_DIR/runner/_work"
 [ -f "$TMP_DIR/runner/_work/probe" ]
 
-# Simulate the same container being restarted after an ephemeral job. The
-# existing runner directory is retained, but startup must reconfigure it and
-# restore the protected ownership boundary before starting another listener.
+# Simulate a same-container restart with the runner directory retained.
 run_entrypoint \
     "CURL_CALLS_FILE=$TMP_DIR/restart.calls" > "$TMP_DIR/restart.log" 2>&1
-grep -q '^fresh-registration
-chmod 444 "$TMP_DIR/pat"
-if ! runuser -u ubuntu -- test -r "$TMP_DIR/pat"; then
-    echo "FAIL: expected ubuntu to read mode-0444 PAT." >&2
-    exit 1
-fi
-expect_failure runner-can-read-pat
-grep -q 'the runner user can read' "$TMP_DIR/runner-can-read-pat.log"
-[ ! -f "$TMP_DIR/runner-can-read-pat.calls" ]
-chmod 400 "$TMP_DIR/pat"
-
-# A writable or uninspectable PAT mount must fail before any API request.
-expect_failure writable-mount "MOCK_MOUNT_OPTIONS=rw,relatime"
-grep -q 'writable mount' "$TMP_DIR/writable-mount.log"
-[ ! -f "$TMP_DIR/writable-mount.calls" ]
-
-expect_failure unknown-mount "MOCK_FINDMNT_FAIL=1"
-grep -q 'unable to determine mount options' "$TMP_DIR/unknown-mount.log"
-[ ! -f "$TMP_DIR/unknown-mount.calls" ]
-
-# Authentication failures are non-retryable.
-expect_failure auth-failure "MOCK_HTTP_CODE=401"
-grep -q '^1$' "$TMP_DIR/auth-failure.calls"
-
-# Invalid/missing token response and curl transport failures are retried only
-# up to the configured attempt limit.
-expect_failure malformed-response "MOCK_BODY={not-json}"
-grep -q '^2$' "$TMP_DIR/malformed-response.calls"
-
-expect_failure curl-failure "MOCK_CURL_FAIL=1"
-grep -q '^2$' "$TMP_DIR/curl-failure.calls"
-grep -q 'curl exit 7' "$TMP_DIR/curl-failure.log"
-
-expect_failure exhausted-retries "MOCK_HTTP_CODE=500"
-grep -q '^2$' "$TMP_DIR/exhausted-retries.calls"
-
-# Failed runner configuration must obtain a fresh registration token.
-expect_failure config-failure "MOCK_CONFIG_FAIL=1"
-grep -q '^2$' "$TMP_DIR/config-failure.calls"
-
-echo "PASS: real ubuntu PAT permission boundary, lifecycle, transient retry, read-only mount enforcement, PAT isolation, authentication failure, malformed response, curl exit reporting, retry exhaustion and configuration retry."
- "$TMP_DIR/runner/.runner"
+grep -q '^fresh-registration$' "$TMP_DIR/runner/.runner"
 if runuser -u ubuntu -- test -w "$TMP_DIR/runner/run.sh"; then
     echo "FAIL: runner startup files became writable after restart." >&2
     exit 1
 fi
-grep -q '^listener-started
-chmod 444 "$TMP_DIR/pat"
-if ! runuser -u ubuntu -- test -r "$TMP_DIR/pat"; then
-    echo "FAIL: expected ubuntu to read mode-0444 PAT." >&2
-    exit 1
-fi
-expect_failure runner-can-read-pat
-grep -q 'the runner user can read' "$TMP_DIR/runner-can-read-pat.log"
-[ ! -f "$TMP_DIR/runner-can-read-pat.calls" ]
-chmod 400 "$TMP_DIR/pat"
-
-# A writable or uninspectable PAT mount must fail before any API request.
-expect_failure writable-mount "MOCK_MOUNT_OPTIONS=rw,relatime"
-grep -q 'writable mount' "$TMP_DIR/writable-mount.log"
-[ ! -f "$TMP_DIR/writable-mount.calls" ]
-
-expect_failure unknown-mount "MOCK_FINDMNT_FAIL=1"
-grep -q 'unable to determine mount options' "$TMP_DIR/unknown-mount.log"
-[ ! -f "$TMP_DIR/unknown-mount.calls" ]
-
-# Authentication failures are non-retryable.
-expect_failure auth-failure "MOCK_HTTP_CODE=401"
-grep -q '^1$' "$TMP_DIR/auth-failure.calls"
-
-# Invalid/missing token response and curl transport failures are retried only
-# up to the configured attempt limit.
-expect_failure malformed-response "MOCK_BODY={not-json}"
-grep -q '^2$' "$TMP_DIR/malformed-response.calls"
-
-expect_failure curl-failure "MOCK_CURL_FAIL=1"
-grep -q '^2$' "$TMP_DIR/curl-failure.calls"
-grep -q 'curl exit 7' "$TMP_DIR/curl-failure.log"
-
-expect_failure exhausted-retries "MOCK_HTTP_CODE=500"
-grep -q '^2$' "$TMP_DIR/exhausted-retries.calls"
-
-# Failed runner configuration must obtain a fresh registration token.
-expect_failure config-failure "MOCK_CONFIG_FAIL=1"
-grep -q '^2$' "$TMP_DIR/config-failure.calls"
-
-echo "PASS: real ubuntu PAT permission boundary, lifecycle, transient retry, read-only mount enforcement, PAT isolation, authentication failure, malformed response, curl exit reporting, retry exhaustion and configuration retry."
- "$TMP_DIR/listener"
+grep -q '^listener-started$' "$TMP_DIR/listener"
 
 # Loosen the actual file permissions: the real ubuntu process can now read it.
 chmod 444 "$TMP_DIR/pat"
