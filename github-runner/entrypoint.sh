@@ -143,11 +143,23 @@ register_runner() {
             # environment alternative. Keep this short-lived token only for
             # this configuration invocation; the listener uses its generated
             # credentials after configuration completes.
+            # Configuration must write runner state, so temporarily grant the
+            # dedicated runner account ownership before invoking config.sh.
+            # This happens before any untrusted job is executed.
+            chown -R ubuntu:ubuntu "$RUNNER_DIR"
+
             if (cd "$RUNNER_DIR" && runuser -u ubuntu -- ./config.sh --url "$CONFIG_URL" --unattended \
                 --replace --token "$TOKEN" --name "$RUNNER_NAME" \
                 --ephemeral --disableupdate); then
+                # A job runs as ubuntu. Make the runner installation and its
+                # registration credentials root-owned before starting it, so
+                # job code cannot replace config.sh, run.sh, binaries or state
+                # that will be trusted on a subsequent container restart.
+                chown -R root:root "$RUNNER_DIR"
+                mkdir -p "$RUNNER_DIR/_work" "$RUNNER_DIR/_diag"
+                chown -R ubuntu:ubuntu "$RUNNER_DIR/_work" "$RUNNER_DIR/_diag"
                 unset PAT TOKEN
-                log "Runner registered successfully as $RUNNER_NAME."
+                log "Runner registered successfully as $RUNNER_NAME; runner installation is protected."
                 return 0
             fi
             unset TOKEN
