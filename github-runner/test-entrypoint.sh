@@ -169,31 +169,43 @@ grep -Fq 'Authorization: Bearer test-pat' "$TMP_DIR/curl-config"
 grep -q '^600$' "$TMP_DIR/curl-header-mode"
 grep -q '^2$' "$TMP_DIR/success.calls"
 
-# The runner account must execute the protected installation and own
-# runtime credentials so the ephemeral listener can remove them after a job.
+# Runtime credentials and the local .runner marker are owned by ubuntu so
+# Runner.Listener can remove them during ephemeral shutdown. These are
+# intentionally writable by workflow code sharing the runner UID.
 runuser -u ubuntu -- test -x "$TMP_DIR/runner/run.sh"
 for credential_file in .credentials .credentials_rsaparams; do
     [ "$(stat -c '%U' "$TMP_DIR/runner/$credential_file")" = "ubuntu" ]
     [ "$(stat -c '%a' "$TMP_DIR/runner/$credential_file")" = "600" ]
     runuser -u ubuntu -- test -r "$TMP_DIR/runner/$credential_file"
+    runuser -u ubuntu -- test -w "$TMP_DIR/runner/$credential_file"
     runuser -u ubuntu -- rm "$TMP_DIR/runner/$credential_file"
     [ ! -e "$TMP_DIR/runner/$credential_file" ]
 done
-# The ephemeral listener must be able to remove its local registration
-# marker after completing a job. This is the cleanup failure observed live.
+
+# Explicitly prove .runner is runner-owned and writable while it exists,
+# then prove the same identity can unlink it for ephemeral cleanup.
 [ "$(stat -c '%U' "$TMP_DIR/runner/.runner")" = "ubuntu" ]
 [ "$(stat -c '%a' "$TMP_DIR/runner/.runner")" = "600" ]
+runuser -u ubuntu -- test -r "$TMP_DIR/runner/.runner"
+runuser -u ubuntu -- test -w "$TMP_DIR/runner/.runner"
 runuser -u ubuntu -- rm "$TMP_DIR/runner/.runner"
 [ ! -e "$TMP_DIR/runner/.runner" ]
 
+# Root-owned generated state must remain neither writable nor removable.
 for protected_file in .env .path; do
+    [ "$(stat -c '%U' "$TMP_DIR/runner/$protected_file")" = "root" ]
     if runuser -u ubuntu -- test -w "$TMP_DIR/runner/$protected_file"; then
         echo "FAIL: ubuntu can modify protected runner state file $protected_file." >&2
         exit 1
     fi
+    if runuser -u ubuntu -- rm "$TMP_DIR/runner/$protected_file" 2>/dev/null; then
+        echo "FAIL: ubuntu removed protected runner state file $protected_file." >&2
+        exit 1
+    fi
 done
 
-# The runner installation and non-runtime registration state remain protected.
+# The runner installation remains protected by ownership and sticky-directory
+# semantics; .runner is deliberately excluded because it is runner-owned.
 [ "$(stat -c '%U' "$TMP_DIR/runner/bin/runner-sentinel")" = "root" ]
 [ "$(stat -c '%U' "$TMP_DIR/runner/config.sh")" = "root" ]
 [ "$(stat -c '%U' "$TMP_DIR/runner")" = "root" ]
@@ -203,7 +215,7 @@ if grep -Eq 'chown[[:space:]]+-R[[:space:]]+[^[:space:]]+[[:space:]]+"\$RUNNER_D
     echo "FAIL: entrypoint recursively changes runner installation ownership." >&2
     exit 1
 fi
-for protected_file in config.sh run.sh .runner .env .path; do
+for protected_file in config.sh run.sh; do
     if runuser -u ubuntu -- test -w "$TMP_DIR/runner/$protected_file"; then
         echo "FAIL: ubuntu can modify protected runner file $protected_file." >&2
         exit 1
@@ -213,8 +225,6 @@ if runuser -u ubuntu -- sh -c 'printf "job-tamper\\n" >> "$1"' sh "$TMP_DIR/runn
     echo "FAIL: ubuntu modified run.sh after registration." >&2
     exit 1
 fi
-# Sticky directory semantics still protect root-owned installation
-# files while allowing the runner to create its temporary helper.
 runuser -u ubuntu -- test -f "$TMP_DIR/runner/run-helper.sh"
 if runuser -u ubuntu -- rm "$TMP_DIR/runner/bin/runner-sentinel" 2>/dev/null; then
     echo "FAIL: ubuntu removed a root-owned installation file." >&2
@@ -231,6 +241,8 @@ runuser -u ubuntu -- sh -c 'touch "$1/probe"' sh "$TMP_DIR/runner/_work"
 run_entrypoint \
     "CURL_CALLS_FILE=$TMP_DIR/restart.calls" > "$TMP_DIR/restart.log" 2>&1
 grep -q '^fresh-registration$' "$TMP_DIR/runner/.runner"
+[ "$(stat -c '%U' "$TMP_DIR/runner/.runner")" = "ubuntu" ]
+[ "$(stat -c '%a' "$TMP_DIR/runner/.runner")" = "600" ]
 if runuser -u ubuntu -- test -w "$TMP_DIR/runner/run.sh"; then
     echo "FAIL: runner startup files became writable after restart." >&2
     exit 1
@@ -283,4 +295,4 @@ grep -q '^2$' "$TMP_DIR/exhausted-retries.calls"
 expect_failure config-failure "MOCK_CONFIG_FAIL=1"
 grep -q '^2$' "$TMP_DIR/config-failure.calls"
 
-echo "PASS: real ubuntu PAT permission boundary, lifecycle, transient retry, read-only mount enforcement, accepted readable-PAT warning, authentication failure, malformed response, curl exit reporting, retry exhaustion and configuration retry."
+echo "PASS: real ubuntu PAT permission boundary, explicit .runner ownership/write/cleanup semantics, protected installation and .env/.path state, lifecycle, transient retry, read-only mount enforcement, accepted readable-PAT warning, authentication failure, malformed response, curl exit reporting, retry exhaustion and configuration retry."
