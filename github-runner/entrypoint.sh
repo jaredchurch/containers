@@ -156,6 +156,15 @@ register_runner() {
                 # job code cannot replace config.sh, run.sh, binaries or state
                 # that will be trusted on a subsequent container restart.
                 chown -R root:root "$RUNNER_DIR"
+                chmod 755 "$RUNNER_DIR"
+                # The listener needs read access to its generated credentials,
+                # but workflow code must not be able to replace those files.
+                for credential_file in .credentials .credentials_rsaparams; do
+                    if [ -f "$RUNNER_DIR/$credential_file" ]; then
+                        chown root:ubuntu "$RUNNER_DIR/$credential_file"
+                        chmod 640 "$RUNNER_DIR/$credential_file"
+                    fi
+                done
                 mkdir -p "$RUNNER_DIR/_work" "$RUNNER_DIR/_diag"
                 chown -R ubuntu:ubuntu "$RUNNER_DIR/_work" "$RUNNER_DIR/_diag"
                 unset PAT TOKEN
