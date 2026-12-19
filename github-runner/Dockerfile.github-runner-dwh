@@ -14,20 +14,25 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY ./sudoers.dwh /etc/sudoers.d/dwh-data-owner
-RUN chown root:root /etc/sudoers.d/dwh-data-owner \
+COPY ./dwh-fix-data-owner /usr/local/sbin/dwh-fix-data-owner
+RUN chown root:root /etc/sudoers.d/dwh-data-owner /usr/local/sbin/dwh-fix-data-owner \
     && chmod 0440 /etc/sudoers.d/dwh-data-owner \
+    && chmod 0755 /usr/local/sbin/dwh-fix-data-owner \
     && visudo -cf /etc/sudoers.d/dwh-data-owner \
     && command -v unzip \
     && command -v tmux \
     && command -v psql \
     && mkdir -p /data \
     && chown root:root /data \
-    && runuser -u ubuntu -- sudo -n /usr/bin/chown 1000:1000 /data/ \
+    && runuser -u ubuntu -- sudo -n /usr/local/sbin/dwh-fix-data-owner \
     && test "$(stat -c '%u:%g' /data)" = "1000:1000" \
+    && if runuser -u ubuntu -- sudo -n /usr/local/sbin/dwh-fix-data-owner extra; then \
+         echo 'ERROR: DWH ownership helper unexpectedly accepts arguments.' >&2; exit 1; \
+       fi \
     && if runuser -u ubuntu -- sudo -n /usr/bin/id; then \
          echo 'ERROR: DWH runner unexpectedly has unrestricted sudo.' >&2; exit 1; \
        fi
 
 # Keep the same unprivileged job identity and root-owned entrypoint as the
-# general image. Only the explicit /data ownership operation is elevated.
+# general image. Only the fixed /data ownership operation is elevated.
 USER root
