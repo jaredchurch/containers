@@ -178,7 +178,17 @@ register_runner() {
                 # ephemeral listener removes these files after its job; making
                 # them root-owned inside a sticky directory prevents that
                 # cleanup and causes Runner.Listener to exit with access denied.
-                for state_file in .runner .env .path; do
+                # Runner.Listener removes .runner as part of ephemeral
+                # shutdown, just as it removes its credential files. It must
+                # own this local registration marker to unlink it from the
+                # sticky runner directory. Workflow code shares this UID and
+                # can therefore alter .runner during its own job; the marker
+                # is local metadata, not an installation executable or secret.
+                if [ -f "$RUNNER_DIR/.runner" ]; then
+                    chown ubuntu:ubuntu "$RUNNER_DIR/.runner"
+                    chmod 600 "$RUNNER_DIR/.runner"
+                fi
+                for state_file in .env .path; do
                     if [ -f "$RUNNER_DIR/$state_file" ]; then
                         chown root:ubuntu "$RUNNER_DIR/$state_file"
                         chmod 640 "$RUNNER_DIR/$state_file"

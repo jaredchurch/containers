@@ -179,14 +179,21 @@ for credential_file in .credentials .credentials_rsaparams; do
     runuser -u ubuntu -- rm "$TMP_DIR/runner/$credential_file"
     [ ! -e "$TMP_DIR/runner/$credential_file" ]
 done
-for protected_file in .runner .env .path; do
+# The ephemeral listener must be able to remove its local registration
+# marker after completing a job. This is the cleanup failure observed live.
+[ "$(stat -c '%U' "$TMP_DIR/runner/.runner")" = "ubuntu" ]
+[ "$(stat -c '%a' "$TMP_DIR/runner/.runner")" = "600" ]
+runuser -u ubuntu -- rm "$TMP_DIR/runner/.runner"
+[ ! -e "$TMP_DIR/runner/.runner" ]
+
+for protected_file in .env .path; do
     if runuser -u ubuntu -- test -w "$TMP_DIR/runner/$protected_file"; then
         echo "FAIL: ubuntu can modify protected runner state file $protected_file." >&2
         exit 1
     fi
 done
 
-# The runner installation and registration state must be immutable to job code.
+# The runner installation and non-runtime registration state remain protected.
 [ "$(stat -c '%U' "$TMP_DIR/runner/bin/runner-sentinel")" = "root" ]
 [ "$(stat -c '%U' "$TMP_DIR/runner/config.sh")" = "root" ]
 [ "$(stat -c '%U' "$TMP_DIR/runner")" = "root" ]
@@ -206,14 +213,14 @@ if runuser -u ubuntu -- sh -c 'printf "job-tamper\\n" >> "$1"' sh "$TMP_DIR/runn
     echo "FAIL: ubuntu modified run.sh after registration." >&2
     exit 1
 fi
-# Sticky directory semantics: runner may create its run-helper.sh, but
-# cannot unlink a root-owned registration file.
+# Sticky directory semantics still protect root-owned installation
+# files while allowing the runner to create its temporary helper.
 runuser -u ubuntu -- test -f "$TMP_DIR/runner/run-helper.sh"
-if runuser -u ubuntu -- rm "$TMP_DIR/runner/.runner" 2>/dev/null; then
-    echo "FAIL: ubuntu removed root-owned runner registration state." >&2
+if runuser -u ubuntu -- rm "$TMP_DIR/runner/bin/runner-sentinel" 2>/dev/null; then
+    echo "FAIL: ubuntu removed a root-owned installation file." >&2
     exit 1
 fi
-[ -f "$TMP_DIR/runner/.runner" ]
+[ -f "$TMP_DIR/runner/bin/runner-sentinel" ]
 
 runuser -u ubuntu -- test -w "$TMP_DIR/runner/_work"
 runuser -u ubuntu -- test -w "$TMP_DIR/runner/_diag"
