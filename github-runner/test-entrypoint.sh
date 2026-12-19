@@ -127,6 +127,7 @@ run_entrypoint() {
         CURL_CALLS_FILE="$TMP_DIR/curl-calls" \
         CURL_HEADER_MODE_FILE="$TMP_DIR/curl-header-mode" \
         GITHUB_ORG="air-ltd" \
+        RUNNER_GROUP="dwh-host-access" \
         HOSTNAME="runner-test-1" \
         RETRY_DELAY_SECONDS=0 \
         MAX_REGISTER_ATTEMPTS=2 \
@@ -157,6 +158,7 @@ run_entrypoint \
 
 grep -q '^fresh-registration$' "$TMP_DIR/runner/.runner"
 grep -q -- '--ephemeral' "$TMP_DIR/config-args"
+grep -q -- '--runnergroup dwh-host-access' "$TMP_DIR/config-args"
 grep -q -- '--disableupdate' "$TMP_DIR/config-args"
 grep -q -- '--replace' "$TMP_DIR/config-args"
 grep -q -- '--token mock-registration-token' "$TMP_DIR/config-args"
