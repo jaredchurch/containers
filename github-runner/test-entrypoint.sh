@@ -268,6 +268,11 @@ grep -q '^fresh-registration$' "$TMP_DIR/runner/.runner"
 grep -q '^listener-started$' "$TMP_DIR/listener"
 chmod 400 "$TMP_DIR/pat"
 
+# An unknown runner group must fail before registration or any API request.
+expect_failure invalid-runner-group "RUNNER_GROUP=not-allowed"
+grep -q 'RUNNER_GROUP must be general-private or dwh-host-access' "$TMP_DIR/invalid-runner-group.log"
+[ ! -f "$TMP_DIR/invalid-runner-group.calls" ]
+
 # A writable or uninspectable PAT mount must fail before any API request.
 expect_failure writable-mount "MOCK_MOUNT_OPTIONS=rw,relatime"
 grep -q 'writable mount' "$TMP_DIR/writable-mount.log"
