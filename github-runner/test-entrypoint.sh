@@ -86,6 +86,8 @@ cat > "$TMP_DIR/runner/config.sh" <<'MOCK'
 printf '%s\n' "$*" > "$CONFIG_ARGS_FILE"
 [ "${MOCK_CONFIG_FAIL:-0}" = "1" ] && exit 1
 printf 'fresh-registration\n' > .runner
+printf 'runner-credential\n' > .credentials
+printf 'runner-private-key\n' > .credentials_rsaparams
 MOCK
 
 cat > "$TMP_DIR/runner/run.sh" <<'MOCK'
@@ -155,6 +157,18 @@ fi
 grep -Fq 'Authorization: Bearer test-pat' "$TMP_DIR/curl-config"
 grep -q '^600$' "$TMP_DIR/curl-header-mode"
 grep -q '^2$' "$TMP_DIR/success.calls"
+
+# The runner account must still be able to traverse and execute the protected
+# installation, and read (but not alter) the runner's own credential files.
+runuser -u ubuntu -- test -x "$TMP_DIR/runner/run.sh"
+runuser -u ubuntu -- test -r "$TMP_DIR/runner/.credentials"
+runuser -u ubuntu -- test -r "$TMP_DIR/runner/.credentials_rsaparams"
+for credential_file in .credentials .credentials_rsaparams; do
+    if runuser -u ubuntu -- test -w "$TMP_DIR/runner/$credential_file"; then
+        echo "FAIL: ubuntu can modify runner credential file $credential_file." >&2
+        exit 1
+    fi
+done
 
 # The runner installation and registration state must be immutable to job code.
 for protected_file in config.sh run.sh .runner; do
