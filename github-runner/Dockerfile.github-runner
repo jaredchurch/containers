@@ -45,8 +45,9 @@ RUN mkdir -p /actions-runner && \
     rm -f ${RUNNER_TGZ}
 
 RUN groupadd -g ${PGID} ubuntu && \
-    useradd -u ${PUID} -g ubuntu -m -s /bin/bash ubuntu && \
-    chown -R ubuntu:ubuntu /actions-runner
+    useradd -u ${PUID} -g ubuntu -m -s /bin/bash ubuntu
+# Keep the runner installation root-owned in the image. Entrypoint grants
+# temporary ownership to ubuntu only while configuring, then locks it again.
 
 RUN . /etc/os-release && \
     MS_PKG_URL="https://packages.microsoft.com/config/${ID}/${VERSION_ID}/packages-microsoft-prod.deb" && \
