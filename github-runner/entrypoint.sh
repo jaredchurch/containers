@@ -11,7 +11,7 @@ set -eu
 
 PAT_FILE=${PAT_FILE:-/tmp/pat}
 RUNNER_DIR=${RUNNER_DIR:-/actions-runner}
-AIRFLOW_REPO_PATH=${AIRFLOW_REPO_PATH:-/mnt/airflow_repo}
+RUNNER_GROUP=${RUNNER_GROUP:-}
 MAX_REGISTER_ATTEMPTS=${MAX_REGISTER_ATTEMPTS:-5}
 RETRY_DELAY_SECONDS=${RETRY_DELAY_SECONDS:-5}
 
@@ -54,6 +54,14 @@ check_prerequisites() {
     else
         log "OK: runner user cannot read $PAT_FILE."
     fi
+
+    case "$RUNNER_GROUP" in
+        general-private|dwh-host-access) ;;
+        *)
+            echo "Error: RUNNER_GROUP must be general-private or dwh-host-access." >&2
+            exit 1
+            ;;
+    esac
 
     if [ -z "${GITHUB_ORG:-}" ]; then
         echo "Error: GITHUB_ORG environment variable is required." >&2
@@ -160,7 +168,7 @@ register_runner() {
             chmod 775 "$RUNNER_DIR"
             chown ubuntu:ubuntu "$RUNNER_DIR/_work" "$RUNNER_DIR/_diag"
 
-            if (cd "$RUNNER_DIR" && runuser -u ubuntu -- ./config.sh --url "$CONFIG_URL" --unattended \
+            if (cd "$RUNNER_DIR" && runuser -u ubuntu -- ./config.sh --url "$CONFIG_URL" --runnergroup "$RUNNER_GROUP" --unattended \
                 --replace --token "$TOKEN" --name "$RUNNER_NAME" \
                 --ephemeral --disableupdate); then
                 # Restore a root-owned installation directory. The runner
@@ -255,11 +263,6 @@ main() {
     fi
 
     register_runner
-
-    if [ -d "$AIRFLOW_REPO_PATH" ]; then
-        log "Ensure airflow_repo is writable..."
-        chown -R ubuntu:ubuntu "$AIRFLOW_REPO_PATH" 2>/dev/null || true
-    fi
 
     log "Starting ephemeral runner listener as ubuntu..."
     cd "$RUNNER_DIR"
