@@ -169,14 +169,19 @@ grep -Fq 'Authorization: Bearer test-pat' "$TMP_DIR/curl-config"
 grep -q '^600$' "$TMP_DIR/curl-header-mode"
 grep -q '^2$' "$TMP_DIR/success.calls"
 
-# The runner account must still be able to traverse and execute the protected
-# installation, and read (but not alter) the runner's own credential files.
+# The runner account must execute the protected installation and own
+# runtime credentials so the ephemeral listener can remove them after a job.
 runuser -u ubuntu -- test -x "$TMP_DIR/runner/run.sh"
-runuser -u ubuntu -- test -r "$TMP_DIR/runner/.credentials"
-runuser -u ubuntu -- test -r "$TMP_DIR/runner/.credentials_rsaparams"
-for credential_file in .credentials .credentials_rsaparams .env .path; do
-    if runuser -u ubuntu -- test -w "$TMP_DIR/runner/$credential_file"; then
-        echo "FAIL: ubuntu can modify runner credential file $credential_file." >&2
+for credential_file in .credentials .credentials_rsaparams; do
+    [ "$(stat -c '%U' "$TMP_DIR/runner/$credential_file")" = "ubuntu" ]
+    [ "$(stat -c '%a' "$TMP_DIR/runner/$credential_file")" = "600" ]
+    runuser -u ubuntu -- test -r "$TMP_DIR/runner/$credential_file"
+    runuser -u ubuntu -- rm "$TMP_DIR/runner/$credential_file"
+    [ ! -e "$TMP_DIR/runner/$credential_file" ]
+done
+for protected_file in .runner .env .path; do
+    if runuser -u ubuntu -- test -w "$TMP_DIR/runner/$protected_file"; then
+        echo "FAIL: ubuntu can modify protected runner state file $protected_file." >&2
         exit 1
     fi
 done
