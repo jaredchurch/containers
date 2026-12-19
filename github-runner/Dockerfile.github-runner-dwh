@@ -1,0 +1,33 @@
+# Dedicated DWH runner image. The general runner remains sudo-free.
+ARG RUNNER_BASE_TAG=dev
+FROM ghcr.io/jaredchurch/github-runner:${RUNNER_BASE_TAG}
+
+USER root
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        sudo \
+        unzip \
+        tmux \
+        postgresql-client \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY ./sudoers.dwh /etc/sudoers.d/dwh-data-owner
+RUN chown root:root /etc/sudoers.d/dwh-data-owner \
+    && chmod 0440 /etc/sudoers.d/dwh-data-owner \
+    && visudo -cf /etc/sudoers.d/dwh-data-owner \
+    && command -v unzip \
+    && command -v tmux \
+    && command -v psql \
+    && mkdir -p /data \
+    && chown root:root /data \
+    && runuser -u ubuntu -- sudo -n /usr/bin/chown 1000:1000 /data/ \
+    && test "$(stat -c '%u:%g' /data)" = "1000:1000" \
+    && if runuser -u ubuntu -- sudo -n /usr/bin/id; then \
+         echo 'ERROR: DWH runner unexpectedly has unrestricted sudo.' >&2; exit 1; \
+       fi
+
+# Keep the same unprivileged job identity and root-owned entrypoint as the
+# general image. Only the explicit /data ownership operation is elevated.
+USER root
