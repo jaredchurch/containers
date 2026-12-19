@@ -1,96 +1,240 @@
 #!/bin/sh
 
 # GitHub Actions Self-Hosted Runner - Entrypoint Script
-# Handles runner registration and startup
+# Ephemeral runners are removed by GitHub after one job (or after 1 day
+# without connecting). Always obtain a fresh registration on container start.
+#
+# This entrypoint runs as root only for secret handling and volume ownership.
+# The runner and workflow jobs run as the unprivileged ubuntu user.
 
-set -ex
+set -eu
 
-# Validates that required files and environment variables are present
+PAT_FILE=${PAT_FILE:-/tmp/pat}
+RUNNER_DIR=${RUNNER_DIR:-/actions-runner}
+AIRFLOW_REPO_PATH=${AIRFLOW_REPO_PATH:-/mnt/airflow_repo}
+MAX_REGISTER_ATTEMPTS=${MAX_REGISTER_ATTEMPTS:-5}
+RETRY_DELAY_SECONDS=${RETRY_DELAY_SECONDS:-5}
+
+log() {
+    echo "[$(date)]: $*"
+}
+
 check_prerequisites() {
-    # Check PAT file exists
-    if [ ! -f "$PAT_FILE" ]; then
-        echo "Error: $PAT_FILE file not found. Ensure PAT is mounted."
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "Error: entrypoint must start as root to protect the registration PAT." >&2
         exit 1
     fi
 
-    # Check PAT file is readable
-    if [ ! -r "$PAT_FILE" ]; then
-        echo "Warning: $PAT_FILE is not readable"
+    if [ ! -f "$PAT_FILE" ] || [ ! -r "$PAT_FILE" ]; then
+        echo "Error: $PAT_FILE is missing or unreadable. Ensure the PAT is mounted." >&2
         exit 1
     fi
 
-    # Test if mounted read-only by attempting touch
-    if touch "$PAT_FILE" 2>/dev/null; then
-        echo "Warning: $PAT_FILE is writable - ensure it is mounted read-only for security"
+    # Inspect the containing mount without touching the secret file or
+    # changing its metadata. The PAT must be supplied through a read-only mount.
+    if ! MOUNT_OPTIONS=$(findmnt -n -o OPTIONS --target "$PAT_FILE" 2>/dev/null); then
+        echo "Error: unable to determine mount options for $PAT_FILE." >&2
+        exit 1
+    fi
+    case ",$MOUNT_OPTIONS," in
+        *,ro,*) echo "OK: $PAT_FILE is on a read-only mount" ;;
+        *)
+            echo "Error: $PAT_FILE is on a writable mount; mount the PAT read-only." >&2
+            exit 1
+            ;;
+    esac
+
+    if runuser -u ubuntu -- test -r "$PAT_FILE"; then
+        # The deployment owner has explicitly accepted that the runner identity
+        # (UID 1000) can read the host-mounted PAT. This is a material exposure:
+        # workflow code can read and exfiltrate the organisation PAT. Continue
+        # only because this risk is knowingly accepted; the mount must still be
+        # read-only and the warning must remain visible in startup logs.
+        log "WARNING: runner user can read $PAT_FILE. Workflow code may exfiltrate the organisation PAT; this exposure is explicitly accepted by the operator."
     else
-        echo "OK: $PAT_FILE is read-only"
+        log "OK: runner user cannot read $PAT_FILE."
     fi
 
-    # Check GITHUB_ORG is set
-    if [ -z "$GITHUB_ORG" ]; then
-        echo "Error: GITHUB_ORG environment variable is required."
+    if [ -z "${GITHUB_ORG:-}" ]; then
+        echo "Error: GITHUB_ORG environment variable is required." >&2
+        exit 1
+    fi
+
+    if [ ! -x "$RUNNER_DIR/config.sh" ] || [ ! -x "$RUNNER_DIR/run.sh" ]; then
+        echo "Error: runner software not found in $RUNNER_DIR." >&2
         exit 1
     fi
 }
 
-# Registers the runner with GitHub and configures it
-register_runner() {
-    set +x
-    # Read PAT and construct API request
-    PAT=$(cat "$PAT_FILE")
+request_registration_token() {
+    # Keep credentials and token responses out of logs and process arguments.
+    PAT=$(tr -d '\r\n' < "$PAT_FILE")
+    if [ -z "$PAT" ]; then
+        echo "Error: PAT file is empty." >&2
+        return 1
+    fi
+
     URL="https://api.github.com/orgs/${GITHUB_ORG}/actions/runners/registration-token"
+    RESPONSE_FILE=$(mktemp)
+    HEADER_FILE=$(mktemp)
+    chmod 600 "$RESPONSE_FILE" "$HEADER_FILE"
+    HTTP_CODE=""
 
-    # Request registration token from GitHub API
-    TOKEN=$(curl -s -X POST \
-        -H "Authorization: token ${PAT}" \
-        -H "Accept: application/vnd.github.v3+json" \
-        "$URL" | jq -r '.token')
-
-    # Validate token was received
-    if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
-        echo "Error: Failed to get registration token from GitHub API"
-        exit 1
+    # Store the authorisation header in a private temporary file. Passing it
+    # with curl's @file syntax keeps the PAT out of argv and avoids generating
+    # curl configuration syntax from secret material.
+    if ! printf 'Authorization: Bearer %s\n' "$PAT" > "$HEADER_FILE"; then
+        rm -f "$HEADER_FILE" "$RESPONSE_FILE"
+        unset PAT
+        echo "Error: unable to prepare registration-token request." >&2
+        return 1
     fi
-    
-    # Get runner name from hostname and configure runner
-    RUNNER_NAME=${HOSTNAME}
-    CONFIG_URL="https://github.com/${GITHUB_ORG}"
+    unset PAT
 
-    echo "[$(date)]: Registering runner: ${RUNNER_NAME}"
-    cd /actions-runner
+    # Do not negate this command: $? in the else branch must retain curl's
+    # actual non-zero exit status for accurate diagnostics.
+    if HTTP_CODE=$(curl --silent --show-error --output "$RESPONSE_FILE" \
+        --write-out '%{http_code}' --request POST \
+        --header "@$HEADER_FILE" \
+        --header "Accept: application/vnd.github+json" \
+        --header "X-GitHub-Api-Version: 2022-11-28" \
+        "$URL"); then
+        :
+    else
+        CURL_STATUS=$?
+        rm -f "$HEADER_FILE" "$RESPONSE_FILE"
+        echo "Registration-token request failed (curl exit $CURL_STATUS)." >&2
+        return 1
+    fi
+    rm -f "$HEADER_FILE"
 
-    ./config.sh --url "$CONFIG_URL" --unattended --replace --token "$TOKEN" --name "$RUNNER_NAME" --ephemeral --disableupdate
-    set -x
+    case "$HTTP_CODE" in
+        201)
+            TOKEN=$(jq -er '.token | select(type == "string" and length > 0)' "$RESPONSE_FILE" 2>/dev/null || true)
+            rm -f "$RESPONSE_FILE"
+            if [ -z "$TOKEN" ]; then
+                echo "GitHub returned HTTP 201 without a registration token." >&2
+                return 1
+            fi
+            ;;
+        429|5??)
+            echo "GitHub registration-token API returned HTTP $HTTP_CODE; will retry." >&2
+            rm -f "$RESPONSE_FILE"
+            return 1
+            ;;
+        *)
+            echo "GitHub registration-token API returned HTTP $HTTP_CODE; check PAT permissions and organisation access." >&2
+            rm -f "$RESPONSE_FILE"
+            return 2
+            ;;
+    esac
 }
 
-# Main entrypoint logic
+register_runner() {
+    ATTEMPT=1
+    while [ "$ATTEMPT" -le "$MAX_REGISTER_ATTEMPTS" ]; do
+        log "Requesting fresh runner registration (attempt $ATTEMPT/$MAX_REGISTER_ATTEMPTS)..."
+
+        if request_registration_token; then
+            RUNNER_NAME=${HOSTNAME:-$(hostname)}
+            CONFIG_URL="https://github.com/${GITHUB_ORG}"
+
+            # GitHub documents deleting .runner to allow a previously configured
+            # runner directory to be registered again. Do not wipe the runner
+            # installation, work tools, or unrelated files.
+            rm -f "$RUNNER_DIR/.runner"
+
+            # The upstream Runner.Listener configuration interface documents
+            # --token as a required string option and exposes no stdin/file or
+            # environment alternative. Keep this short-lived token only for
+            # this configuration invocation; the listener uses its generated
+            # credentials after configuration completes.
+            # Configuration must write runner state, so temporarily grant the
+            # dedicated runner account ownership before invoking config.sh.
+            # This happens before any untrusted job is executed.
+            chown -R ubuntu:ubuntu "$RUNNER_DIR"
+
+            if (cd "$RUNNER_DIR" && runuser -u ubuntu -- ./config.sh --url "$CONFIG_URL" --unattended \
+                --replace --token "$TOKEN" --name "$RUNNER_NAME" \
+                --ephemeral --disableupdate); then
+                # A job runs as ubuntu. Make the runner installation and its
+                # registration credentials root-owned before starting it, so
+                # job code cannot replace config.sh, run.sh, binaries or state
+                # that will be trusted on a subsequent container restart.
+                chown -R root:root "$RUNNER_DIR"
+                chmod 755 "$RUNNER_DIR"
+                # The listener needs read access to its generated credentials,
+                # but workflow code must not be able to replace those files.
+                for credential_file in .credentials .credentials_rsaparams; do
+                    if [ -f "$RUNNER_DIR/$credential_file" ]; then
+                        chown root:ubuntu "$RUNNER_DIR/$credential_file"
+                        chmod 640 "$RUNNER_DIR/$credential_file"
+                    fi
+                done
+                mkdir -p "$RUNNER_DIR/_work" "$RUNNER_DIR/_diag"
+                chown -R ubuntu:ubuntu "$RUNNER_DIR/_work" "$RUNNER_DIR/_diag"
+                unset PAT TOKEN
+                log "Runner registered successfully as $RUNNER_NAME; runner installation is protected."
+                return 0
+            fi
+            unset TOKEN
+            echo "Runner configuration failed; a fresh token will be requested." >&2
+        else
+            REQUEST_STATUS=$?
+            if [ "$REQUEST_STATUS" -eq 2 ]; then
+                unset PAT
+                return 1
+            fi
+        fi
+
+        if [ "$ATTEMPT" -lt "$MAX_REGISTER_ATTEMPTS" ]; then
+            # POSIX sh arithmetic has no exponentiation operator. Build the
+            # capped exponential delay iteratively for dash/BusyBox portability.
+            DELAY=$RETRY_DELAY_SECONDS
+            BACKOFF_STEP=1
+            while [ "$BACKOFF_STEP" -lt "$ATTEMPT" ] && [ "$DELAY" -lt 60 ]; do
+                DELAY=$((DELAY * 2))
+                [ "$DELAY" -le 60 ] || DELAY=60
+                BACKOFF_STEP=$((BACKOFF_STEP + 1))
+            done
+            log "Retrying registration in ${DELAY}s."
+            sleep "$DELAY"
+        fi
+        ATTEMPT=$((ATTEMPT + 1))
+    done
+
+    unset PAT TOKEN
+    echo "Error: unable to register runner after $MAX_REGISTER_ATTEMPTS attempts." >&2
+    return 1
+}
+
 main() {
-    echo ""
     echo ""
     echo "####################### Starting Container #######################"
     python3 --version
-    whoami
+    log "Entrypoint running as root; runner jobs will run as ubuntu."
 
-    # Validate prerequisites
     check_prerequisites
 
-    # Register runner if not already registered
-    if [ ! -f ./.runner ]; then
-        echo "[$(date)]: Register Runner"
-        register_runner
+    # A .runner file is only local state. GitHub automatically deletes
+    # ephemeral registrations after a job and after one day disconnected.
+    # Never trust a persisted .runner file across container starts.
+    if [ -f "$RUNNER_DIR/.runner" ]; then
+        log "Found previous local runner state; refreshing registration."
     else
-        echo "[$(date)]: Runner already Registered"
+        log "No existing runner configuration; registering."
     fi
 
-    # Start the runner listener
-    echo "[$(date)]: Ensure airflow_repo is writable..."
-    sudo chown -R ubuntu:ubuntu /mnt/airflow_repo 2>/dev/null || true
+    register_runner
 
-    echo "[$(date)]: Start Listener..."
-    /actions-runner/run.sh
+    if [ -d "$AIRFLOW_REPO_PATH" ]; then
+        log "Ensure airflow_repo is writable..."
+        chown -R ubuntu:ubuntu "$AIRFLOW_REPO_PATH" 2>/dev/null || true
+    fi
+
+    log "Starting ephemeral runner listener as ubuntu..."
+    cd "$RUNNER_DIR"
+    exec runuser -u ubuntu -- ./run.sh
 }
 
-# Execute main function
 main "$@"
-
-### End of File
