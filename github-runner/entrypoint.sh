@@ -164,8 +164,10 @@ register_runner() {
                 --replace --token "$TOKEN" --name "$RUNNER_NAME" \
                 --ephemeral --disableupdate); then
                 # Restore a root-owned installation directory. The runner
-                # account retains access through its group, but cannot replace
-                # installation files or registration state.
+                # account retains group access to installation files; the
+                # sticky bit protects root-owned entries. The local .runner
+                # marker is an intentional exception: it is runner-owned so
+                # Runner.Listener can unlink it during ephemeral cleanup.
                 chown root:ubuntu "$RUNNER_DIR"
                 # run.sh creates run-helper.sh in the runner root at startup.
                 # Group write plus the sticky bit permits ubuntu to create and
@@ -201,7 +203,7 @@ register_runner() {
                     fi
                 done
                 unset PAT TOKEN
-                log "Runner registered successfully as $RUNNER_NAME; runner installation is protected."
+                log "Runner registered successfully as $RUNNER_NAME; installation files and protected state are root-owned."
                 return 0
             fi
             unset TOKEN
