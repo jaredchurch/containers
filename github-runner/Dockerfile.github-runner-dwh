@@ -5,34 +5,19 @@ FROM ghcr.io/jaredchurch/github-runner:${RUNNER_BASE_TAG}
 USER root
 ENV DEBIAN_FRONTEND=noninteractive
 
+# Runtime tools are baked into the image; workflow jobs do not install packages.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        sudo \
         unzip \
         tmux \
         postgresql-client \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY ./sudoers.dwh /etc/sudoers.d/dwh-data-owner
-COPY ./dwh-fix-data-owner /usr/local/sbin/dwh-fix-data-owner
-RUN chown root:root /etc/sudoers.d/dwh-data-owner /usr/local/sbin/dwh-fix-data-owner \
-    && chmod 0440 /etc/sudoers.d/dwh-data-owner \
-    && chmod 0755 /usr/local/sbin/dwh-fix-data-owner \
-    && visudo -cf /etc/sudoers.d/dwh-data-owner \
+    && rm -rf /var/lib/apt/lists/* \
     && command -v unzip \
     && command -v tmux \
     && command -v psql \
     && mkdir -p /data \
-    && chown root:root /data \
-    && runuser -u ubuntu -- sudo -n /usr/local/sbin/dwh-fix-data-owner \
-    && test "$(stat -c '%u:%g' /data)" = "1000:1000" \
-    && if runuser -u ubuntu -- sudo -n /usr/local/sbin/dwh-fix-data-owner extra; then \
-         echo 'ERROR: DWH ownership helper unexpectedly accepts arguments.' >&2; exit 1; \
-       fi \
-    && if runuser -u ubuntu -- sudo -n /usr/bin/id; then \
-         echo 'ERROR: DWH runner unexpectedly has unrestricted sudo.' >&2; exit 1; \
-       fi
+    && chown root:root /data
 
-# Keep the same unprivileged job identity and root-owned entrypoint as the
-# general image. Only the fixed /data ownership operation is elevated.
+# /data and all host-mounted paths must be provisioned writable by UID/GID
+# 1000 on the host. The workflow account receives no sudo capability.
 USER root
