@@ -74,8 +74,20 @@ check_prerequisites() {
     PAT_PARENT=$(dirname "$PAT_FILE")
     while :; do
         if runuser -u ubuntu -- test -w "$PAT_PARENT"; then
-            echo "Error: runner user can write parent directory $PAT_PARENT and may replace the PAT." >&2
-            exit 1
+            # A sticky, non-runner-owned directory (for example /tmp) prevents
+            # the runner from unlinking/replacing root-owned entries even when
+            # the directory itself is writable.
+            if ! PARENT_META=$(stat -c '%u %a' "$PAT_PARENT" 2>/dev/null); then
+                echo "Error: unable to verify permissions of parent directory $PAT_PARENT." >&2
+                exit 1
+            fi
+            set -- $PARENT_META
+            PARENT_OWNER_UID=$1
+            PARENT_MODE=$2
+            if [ "$PARENT_OWNER_UID" = "1000" ] || [ $((0$PARENT_MODE & 01000)) -eq 0 ]; then
+                echo "Error: runner user can replace entries through writable parent directory $PAT_PARENT." >&2
+                exit 1
+            fi
         fi
         [ "$PAT_PARENT" = "/" ] && break
         PAT_PARENT=$(dirname "$PAT_PARENT")
