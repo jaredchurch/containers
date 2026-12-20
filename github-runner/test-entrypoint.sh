@@ -127,6 +127,7 @@ run_entrypoint() {
         CURL_CALLS_FILE="$TMP_DIR/curl-calls" \
         CURL_HEADER_MODE_FILE="$TMP_DIR/curl-header-mode" \
         GITHUB_ORG="air-ltd" \
+        RUNNER_GROUP="dwh-host-access" \
         HOSTNAME="runner-test-1" \
         RETRY_DELAY_SECONDS=0 \
         MAX_REGISTER_ATTEMPTS=2 \
@@ -157,6 +158,7 @@ run_entrypoint \
 
 grep -q '^fresh-registration$' "$TMP_DIR/runner/.runner"
 grep -q -- '--ephemeral' "$TMP_DIR/config-args"
+grep -q -- '--runnergroup dwh-host-access' "$TMP_DIR/config-args"
 grep -q -- '--disableupdate' "$TMP_DIR/config-args"
 grep -q -- '--replace' "$TMP_DIR/config-args"
 grep -q -- '--token mock-registration-token' "$TMP_DIR/config-args"
@@ -265,6 +267,11 @@ grep -q '^1$' "$TMP_DIR/runner-can-read-pat.calls"
 grep -q '^fresh-registration$' "$TMP_DIR/runner/.runner"
 grep -q '^listener-started$' "$TMP_DIR/listener"
 chmod 400 "$TMP_DIR/pat"
+
+# An unknown runner group must fail before registration or any API request.
+expect_failure invalid-runner-group "RUNNER_GROUP=not-allowed"
+grep -q 'RUNNER_GROUP must be general-private or dwh-host-access' "$TMP_DIR/invalid-runner-group.log"
+[ ! -f "$TMP_DIR/invalid-runner-group.calls" ]
 
 # A writable or uninspectable PAT mount must fail before any API request.
 expect_failure writable-mount "MOCK_MOUNT_OPTIONS=rw,relatime"

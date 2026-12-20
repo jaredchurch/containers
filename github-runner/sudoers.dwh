@@ -1,0 +1,3 @@
+# The DWH runner may invoke only the fixed, argument-free ownership helper.
+# The helper itself hard-codes /data and UID:GID 1000:1000.
+ubuntu ALL=(root) NOPASSWD: /usr/local/sbin/dwh-fix-data-owner ""

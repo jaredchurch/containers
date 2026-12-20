@@ -36,3 +36,19 @@ jobs:
       dockerfile: ./github-runner/Dockerfile.github-runner
       dev_mode: ${{ github.event_name == 'workflow_dispatch' && inputs.dev_mode }}
     secrets: inherit
+
+  build-dwh:
+    name: Build DWH runner image
+    needs: build
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/_build-container-dev.yml
+    with:
+      image_name: github-runner-dwh
+      context: ./github-runner
+      dockerfile: ./github-runner/Dockerfile.github-runner-dwh
+      dev_mode: ${{ github.event_name == 'workflow_dispatch' && inputs.dev_mode }}
+      build_args: |
+        RUNNER_BASE_TAG=${{ github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.dev_mode) && 'latest' || 'dev' }}
+    secrets: inherit
