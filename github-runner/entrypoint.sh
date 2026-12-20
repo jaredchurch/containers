@@ -25,8 +25,29 @@ check_prerequisites() {
         exit 1
     fi
 
-    if [ ! -f "$PAT_FILE" ] || [ ! -r "$PAT_FILE" ]; then
-        echo "Error: $PAT_FILE is missing or unreadable. Ensure the PAT is mounted." >&2
+    if [ -L "$PAT_FILE" ] || [ ! -f "$PAT_FILE" ] || [ ! -r "$PAT_FILE" ]; then
+        echo "Error: $PAT_FILE is missing, is a symlink, or is unreadable by root. Ensure the PAT is mounted as a regular file." >&2
+        exit 1
+    fi
+
+    # Require a root-owned file with no group/other permission bits. The
+    # unprivileged runner identity must also be unable to read it (including
+    # through ACLs), and must not be able to replace it via any parent directory.
+    if ! PAT_OWNER_UID=$(stat -c '%u' "$PAT_FILE" 2>/dev/null); then
+        echo "Error: unable to determine ownership of $PAT_FILE." >&2
+        exit 1
+    fi
+    if [ "$PAT_OWNER_UID" != "0" ]; then
+        echo "Error: $PAT_FILE must be owned by root (UID 0)." >&2
+        exit 1
+    fi
+
+    if ! PAT_MODE=$(stat -c '%a' "$PAT_FILE" 2>/dev/null); then
+        echo "Error: unable to determine permissions of $PAT_FILE." >&2
+        exit 1
+    fi
+    if [ $((0$PAT_MODE & 077)) -ne 0 ]; then
+        echo "Error: $PAT_FILE grants group or other permissions; use root-only mode such as 0400." >&2
         exit 1
     fi
 
@@ -37,7 +58,7 @@ check_prerequisites() {
         exit 1
     fi
     case ",$MOUNT_OPTIONS," in
-        *,ro,*) echo "OK: $PAT_FILE is on a read-only mount" ;;
+        *,ro,*) log "OK: $PAT_FILE is on a read-only mount" ;;
         *)
             echo "Error: $PAT_FILE is on a writable mount; mount the PAT read-only." >&2
             exit 1
@@ -45,15 +66,21 @@ check_prerequisites() {
     esac
 
     if runuser -u ubuntu -- test -r "$PAT_FILE"; then
-        # The deployment owner has explicitly accepted that the runner identity
-        # (UID 1000) can read the host-mounted PAT. This is a material exposure:
-        # workflow code can read and exfiltrate the organisation PAT. Continue
-        # only because this risk is knowingly accepted; the mount must still be
-        # read-only and the warning must remain visible in startup logs.
-        log "WARNING: runner user can read $PAT_FILE. Workflow code may exfiltrate the organisation PAT; this exposure is explicitly accepted by the operator."
-    else
-        log "OK: runner user cannot read $PAT_FILE."
+        echo "Error: runner user (UID 1000) can read $PAT_FILE; refusing to start." >&2
+        exit 1
     fi
+    log "OK: runner user cannot read $PAT_FILE."
+
+    PAT_PARENT=$(dirname "$PAT_FILE")
+    while :; do
+        if runuser -u ubuntu -- test -w "$PAT_PARENT"; then
+            echo "Error: runner user can write parent directory $PAT_PARENT and may replace the PAT." >&2
+            exit 1
+        fi
+        [ "$PAT_PARENT" = "/" ] && break
+        PAT_PARENT=$(dirname "$PAT_PARENT")
+    done
+    log "OK: runner user cannot replace $PAT_FILE through its parent directories."
 
     case "$RUNNER_GROUP" in
         general-private|dwh-host-access) ;;
