@@ -1,6 +1,0 @@
-#!/bin/sh
-# Fixed, argument-free privilege boundary for the DWH runner.
-# The only permitted elevated operation is assigning the mounted /data
-# directory to the workflow's expected UID and GID.
-set -eu
-exec /usr/bin/chown 1000:1000 /data/
