@@ -251,22 +251,31 @@ if runuser -u ubuntu -- test -w "$TMP_DIR/runner/run.sh"; then
 fi
 grep -q '^listener-started$' "$TMP_DIR/listener"
 
-# The deployment's accepted risk: UID 1000 (ubuntu) can read the host PAT.
-# Startup must warn clearly but continue; the read-only mount check remains
-# mandatory. This means workflow code can exfiltrate the organisation PAT.
+# A PAT readable by UID 1000 must fail closed before any API request.
 chmod 444 "$TMP_DIR/pat"
 if ! runuser -u ubuntu -- test -r "$TMP_DIR/pat"; then
-    echo "FAIL: expected ubuntu to read mode-0444 PAT." >&2
+    echo "FAIL: expected ubuntu to read mode-0444 PAT fixture." >&2
     exit 1
 fi
-run_entrypoint \
-    "CURL_CALLS_FILE=$TMP_DIR/runner-can-read-pat.calls" > "$TMP_DIR/runner-can-read-pat.log" 2>&1
-grep -q 'WARNING: runner user can read' "$TMP_DIR/runner-can-read-pat.log"
-[ -f "$TMP_DIR/runner-can-read-pat.calls" ]
-grep -q '^1$' "$TMP_DIR/runner-can-read-pat.calls"
-grep -q '^fresh-registration$' "$TMP_DIR/runner/.runner"
-grep -q '^listener-started$' "$TMP_DIR/listener"
+expect_failure readable-pat "CURL_CALLS_FILE=$TMP_DIR/readable-pat.calls"
+grep -Eq 'grants group or other permissions|runner user \(UID 1000\) can read' "$TMP_DIR/readable-pat.log"
+[ ! -f "$TMP_DIR/readable-pat.calls" ]
 chmod 400 "$TMP_DIR/pat"
+
+# The PAT must be root-owned, not merely unreadable by the runner by accident.
+chown ubuntu:ubuntu "$TMP_DIR/pat"
+expect_failure wrong-pat-owner "CURL_CALLS_FILE=$TMP_DIR/wrong-pat-owner.calls"
+grep -q 'must be owned by root' "$TMP_DIR/wrong-pat-owner.log"
+[ ! -f "$TMP_DIR/wrong-pat-owner.calls" ]
+chown root:root "$TMP_DIR/pat"
+chmod 400 "$TMP_DIR/pat"
+
+# A writable, non-sticky parent directory lets the runner replace the PAT.
+chmod 777 "$TMP_DIR"
+expect_failure writable-parent "CURL_CALLS_FILE=$TMP_DIR/writable-parent.calls"
+grep -q 'replace entries through writable parent directory' "$TMP_DIR/writable-parent.log"
+[ ! -f "$TMP_DIR/writable-parent.calls" ]
+chmod 755 "$TMP_DIR"
 
 # An unknown runner group must fail before registration or any API request.
 expect_failure invalid-runner-group "RUNNER_GROUP=not-allowed"
@@ -302,4 +311,4 @@ grep -q '^2$' "$TMP_DIR/exhausted-retries.calls"
 expect_failure config-failure "MOCK_CONFIG_FAIL=1"
 grep -q '^2$' "$TMP_DIR/config-failure.calls"
 
-echo "PASS: real ubuntu PAT permission boundary, explicit .runner ownership/write/cleanup semantics, protected installation and .env/.path state, lifecycle, transient retry, read-only mount enforcement, accepted readable-PAT warning, authentication failure, malformed response, curl exit reporting, retry exhaustion and configuration retry."
+echo "PASS: real ubuntu PAT permission boundary, explicit .runner ownership/write/cleanup semantics, protected installation and .env/.path state, lifecycle, transient retry, read-only mount enforcement, fail-closed readable-PAT and parent-directory checks, authentication failure, malformed response, curl exit reporting, retry exhaustion and configuration retry."
