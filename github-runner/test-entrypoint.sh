@@ -251,21 +251,17 @@ if runuser -u ubuntu -- test -w "$TMP_DIR/runner/run.sh"; then
 fi
 grep -q '^listener-started$' "$TMP_DIR/listener"
 
-# The deployment's accepted risk: UID 1000 (ubuntu) can read the host PAT.
-# Startup must warn clearly but continue; the read-only mount check remains
-# mandatory. This means workflow code can exfiltrate the organisation PAT.
+# Fail closed if the workflow identity can read the host PAT.
+# A readable PAT would allow workflow code to exfiltrate the organisation
+# credential, so startup must stop before making any GitHub API request.
 chmod 444 "$TMP_DIR/pat"
 if ! runuser -u ubuntu -- test -r "$TMP_DIR/pat"; then
     echo "FAIL: expected ubuntu to read mode-0444 PAT." >&2
     exit 1
 fi
-run_entrypoint \
-    "CURL_CALLS_FILE=$TMP_DIR/runner-can-read-pat.calls" > "$TMP_DIR/runner-can-read-pat.log" 2>&1
-grep -q 'WARNING: runner user can read' "$TMP_DIR/runner-can-read-pat.log"
-[ -f "$TMP_DIR/runner-can-read-pat.calls" ]
-grep -q '^1$' "$TMP_DIR/runner-can-read-pat.calls"
-grep -q '^fresh-registration$' "$TMP_DIR/runner/.runner"
-grep -q '^listener-started$' "$TMP_DIR/listener"
+expect_failure runner-can-read-pat "CURL_CALLS_FILE=$TMP_DIR/runner-can-read-pat.calls"
+grep -q 'runner user can read .* refusing to start' "$TMP_DIR/runner-can-read-pat.log"
+[ ! -f "$TMP_DIR/runner-can-read-pat.calls" ]
 chmod 400 "$TMP_DIR/pat"
 
 # An unknown runner group must fail before registration or any API request.
@@ -302,4 +298,4 @@ grep -q '^2$' "$TMP_DIR/exhausted-retries.calls"
 expect_failure config-failure "MOCK_CONFIG_FAIL=1"
 grep -q '^2$' "$TMP_DIR/config-failure.calls"
 
-echo "PASS: real ubuntu PAT permission boundary, explicit .runner ownership/write/cleanup semantics, protected installation and .env/.path state, lifecycle, transient retry, read-only mount enforcement, accepted readable-PAT warning, authentication failure, malformed response, curl exit reporting, retry exhaustion and configuration retry."
+echo "PASS: real ubuntu PAT permission boundary, explicit .runner ownership/write/cleanup semantics, protected installation and .env/.path state, lifecycle, transient retry, read-only mount enforcement, fail-closed readable-PAT rejection, authentication failure, malformed response, curl exit reporting, retry exhaustion and configuration retry."
