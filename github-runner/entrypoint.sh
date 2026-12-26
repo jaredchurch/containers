@@ -45,12 +45,8 @@ check_prerequisites() {
     esac
 
     if runuser -u ubuntu -- test -r "$PAT_FILE"; then
-        # The deployment owner has explicitly accepted that the runner identity
-        # (UID 1000) can read the host-mounted PAT. This is a material exposure:
-        # workflow code can read and exfiltrate the organisation PAT. Continue
-        # only because this risk is knowingly accepted; the mount must still be
-        # read-only and the warning must remain visible in startup logs.
-        log "WARNING: runner user can read $PAT_FILE. Workflow code may exfiltrate the organisation PAT; this exposure is explicitly accepted by the operator."
+        echo "Error: runner user can read $PAT_FILE. Workflow code could exfiltrate the organisation PAT; refusing to start." >&2
+        exit 1
     else
         log "OK: runner user cannot read $PAT_FILE."
     fi
