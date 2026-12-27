@@ -26,7 +26,57 @@ RUN apt-get update && \
         util-linux \
         python3-full \
         pip \
-        unzip && \
+        unzip \
+        # Playwright Chromium runtime dependencies. Install these at image-build
+        # time so workflow jobs can install the matching browser without sudo.
+        libasound2 \
+        libatk1.0-0 \
+        libatk-bridge2.0-0 \
+        libatspi2.0-0 \
+        libcairo2 \
+        libcups2 \
+        libdbus-1-3 \
+        libdrm2 \
+        libegl1 \
+        libgbm1 \
+        libglib2.0-0 \
+        libgtk-3-0 \
+        libnspr4 \
+        libnss3 \
+        libpango-1.0-0 \
+        libx11-6 \
+        libx11-xcb1 \
+        libxcb1 \
+        libxcomposite1 \
+        libxdamage1 \
+        libxext6 \
+        libxfixes3 \
+        libxrandr2 \
+        libxrender1 \
+        libxtst6 \
+        libxshmfence1 \
+        libxkbcommon0 \
+        libwayland-client0 \
+        libwayland-egl1 \
+        libwayland-server0 \
+        libfontconfig1 \
+        libfreetype6 \
+        fonts-liberation \
+        fonts-noto-color-emoji \
+        fonts-unifont \
+        fonts-wqy-zenhei \
+        fonts-tlwg-loma-otf \
+        fonts-kacst \
+        fonts-ipafont-gothic \
+        xfonts-scalable && \
+    # Fail the image build if key Chromium shared libraries are missing.
+    ldconfig -p | grep -q 'libnspr4.so' && \
+    ldconfig -p | grep -q 'libnss3.so' && \
+    ldconfig -p | grep -q 'libatk-1.0.so.0' && \
+    ldconfig -p | grep -q 'libatk-bridge-2.0.so.0' && \
+    ldconfig -p | grep -q 'libgbm.so.1' && \
+    ldconfig -p | grep -q 'libasound.so.2' && \
+    ldconfig -p | grep -q 'libxkbcommon.so.0' && \
     rm -rf /var/lib/apt/lists/*
 
 # Install the current Node.js LTS major for JavaScript-based CI tasks.
