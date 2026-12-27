@@ -51,7 +51,7 @@ The controller is trusted infrastructure. It must not execute repository scripts
 
 Use a dedicated GitHub App identity with only the organisation permissions needed to generate JIT runner configuration and inspect/manage the runner lifecycle. Confirm the exact permission set against the GitHub API before implementation.
 
-The controller obtains a short-lived installation token and calls the organisation JIT configuration endpoint for each runner. The generated JIT configuration is passed to the container as a short-lived, read-only file or equivalent protected one-time input. It must not appear in command-line arguments, logs, environment dumps or persistent storage.
+The controller obtains a short-lived installation token and calls the organisation JIT configuration endpoint for each runner. The generated JIT configuration is delivered through a narrowly scoped, one-time input inside the runner container (prefer a container tmpfs file, not a host bind mount). It must not appear in command-line arguments, environment variables, logs or persistent storage. The runner entrypoint must consume it, configure the ephemeral runner, securely remove the input, and only then start the Actions listener. Workflow processes must not be able to read the original JIT input. Verify this ordering with a negative test from a workflow step and inspect process arguments, environments and logs for leakage.
 
 Do not reuse the existing long-lived organisation PAT used by the current runner containers. Do not place the GitHub App private key or installation token in the runner container.
 
@@ -66,6 +66,8 @@ Run a separate rootless Docker daemon under `devrunner`. Its data root, socket a
 - Do not add `devrunner` to the host `docker` group.
 - The account must have no sudo rights and no access to existing runner credentials or data.
 - Verify cgroup v2/resource-limit support and rootless networking on the actual Ubuntu host before finalising the implementation.
+- The data root will reside on the ZFS-backed `zfs1` pool. Do not assume native rootless `overlay2` is compatible merely because the kernel is new enough: the backing filesystem matters. Use `fuse-overlayfs` as the initial storage driver because Docker documents it as compatible with any backing filesystem; install and verify it before starting the daemon. A different driver requires a successful isolated proof on this exact ZFS dataset before adoption.
+- Create a dedicated child dataset `zfs1/devrunner`, inheriting compression and leaving all parent dataset properties unchanged. Set a 50 GB ZFS `quota` on the child dataset. Use its canonical mountpoint `/mnt/disk/zfs1/devrunner` for the rootless Docker data root and controller state. Do not use `/mnt/zfs/devrunner`: `/mnt/zfs` is an additional bind-style mount of the parent and nested mount propagation has not been established. Verify the child dataset's actual mount with `zfs list`, `findmnt` and a write/read test as `devrunner` before starting Docker.
 - The controller and daemon should be managed by systemd user services or an appropriately constrained system service. Do not run the controller as root merely for convenience.
 
 Rootless Docker is an additional boundary, not a substitute for container hardening or network policy.
@@ -90,6 +92,19 @@ A read-only root filesystem with narrowly scoped tmpfs mounts is a desirable har
 
 A separate Docker network alone is not an adequate security control.
 
+### 4.1 Rootless network boundary and host egress enforcement
+
+Use RootlessKit with the `slirp4netns` network driver, explicitly set `--disable-host-loopback`, and leave RootlessKit IPv6 routing disabled initially. Do not publish container ports or use host networking. The runner must use public DNS resolvers directly; it must not inherit or forward queries to the host's internal DNS service.
+
+The host-side egress control is a dedicated nftables table and output base chain, separate from Docker's existing iptables-nft tables and chains. It must match sockets owned by the `devrunner` UID (including the `slirp4netns` process) and drop connections to:
+- IPv4 loopback, RFC1918, link-local, multicast, unspecified and reserved ranges;
+- IPv6 loopback, ULA, link-local and multicast ranges;
+- every additional on-link or routed internal prefix and every host address identified during the final host inspection, including any globally addressed LAN prefixes.
+
+Public internet egress remains available for GitHub Actions and build dependencies. The policy must not flush or edit Docker-managed rules, change forwarding policy, or modify existing firewall chains. It must be loaded and removed independently, with an explicit rollback procedure. Before activation, validate the complete nftables ruleset and packet path; after activation, verify counters and test both allowed and denied traffic.
+
+This UID-based output filter is a design hypothesis until packet-path tests prove that rootless networking traffic is actually attributed to the `devrunner` UID and traverses the intended output chain. If the test fails, do not weaken the policy or proceed with registration: redesign the egress boundary (for example, a dedicated proxy/gateway or another independently enforceable host boundary) and obtain Worf re-review.
+
 The development runner must be unable to reach:
 
 - RFC1918 home-LAN ranges;
@@ -100,7 +115,7 @@ The development runner must be unable to reach:
 
 Permit outbound connectivity needed for GitHub Actions, GitHub-hosted artefacts and ordinary build dependencies. Domain-level allowlisting is likely to be brittle because GitHub and package registries use changing CDN and storage endpoints; the initial control should prioritise blocking internal destinations, not pretend to have a complete stable list of public endpoints.
 
-Enforce and test egress restrictions at the host/runtime network boundary. Rootless Docker networking can alter the packet path; the exact nftables/firewall implementation must be validated on userver4. Do not rely on UFW assumptions or a Docker bridge name without packet-path testing.
+Enforce and test egress restrictions at the host/runtime network boundary as described in section 4.1. Rootless Docker networking can alter the packet path; the exact nftables/firewall implementation must be validated on userver4. Do not rely on UFW assumptions or a Docker bridge name without packet-path testing.
 
 Required negative tests include attempts to reach the host gateway, representative LAN addresses, existing runner addresses and known internal service ports. All must fail from inside a real runner job.
 
@@ -190,16 +205,16 @@ The design is not ready for production use until these tests pass on userver4:
 
 | Control | Required evidence |
 |---|---|
-| Separate runtime | Rootless daemon runs under dedicated account; existing system Docker is unchanged |
+| Separate runtime | Rootless daemon runs under dedicated account; `fuse-overlayfs` is active on the ZFS data root; existing system Docker is unchanged |
 | No Docker control from job | No socket mounted; job cannot reach runtime API |
 | No host filesystem access | No bind mounts; negative read tests for representative host paths |
-| No LAN access | In-job connection tests to host/LAN/internal services fail |
+| No LAN access | In-job connection tests to host/LAN/internal services fail; include IPv4, IPv6, host interface addresses, router, internal DNS, host-loopback via the slirp gateway, and representative services |
 | No runner cross-access | In-job tests to general/DWH runner endpoints fail |
-| Credential isolation | JIT input is one-use and inaccessible after configuration; controller credential absent from container |
+| Credential isolation | JIT input is one-use, removed before the listener starts, and unreadable by workflow steps; controller credential absent from container; no token appears in args, environment or logs |
 | Ephemeral execution | One job only; runner deregisters/exits |
 | Fresh job state | A marker created by one job is absent in the next |
 | Cleanup | Normal exit, failed job, timeout and controller restart all remove abandoned containers |
-| Resource controls | CPU, memory, PID and storage limits are observable and enforced |
+| Resource controls | CPU, memory, PID and storage limits are observable and enforced; ZFS quota prevents runner storage exceeding 50 GB |
 | Workflow scoping | Only allowlisted repositories can schedule on `dev-isolated` |
 | Logging | Lifecycle events retained without secrets or job workspace |
 
@@ -222,11 +237,14 @@ The current repository contains a general runner image and a DWH derivative. The
 Before implementation, inspect the live userver4 deployment and confirm:
 
 1. Current Compose service names, runner groups, labels, mounts, networks and environment variables.
-2. Docker Engine version, cgroup mode, rootless prerequisites and available storage.
-3. Host firewall implementation and actual packet path for rootless container egress.
-4. GitHub App capability and exact organisation permission required for JIT runner configuration.
-5. Required Actions runner writable paths and feasibility of read-only root filesystem/tmpfs.
-6. Practical CPU, memory, PID, storage and job-time limits.
+2. Docker Engine version, cgroup mode, rootless prerequisites (including `uidmap`, RootlessKit and `fuse-overlayfs`) and available storage.
+3. Confirm the full subordinate UID/GID allocation and verify the proposed range is unused by all local accounts and existing subordinate ranges.
+4. Confirm the child ZFS dataset mountpoint, quota enforcement and write access under the dedicated account; use the canonical `/mnt/disk/zfs1/devrunner` path.
+5. Inspect IPv4 and IPv6 addresses/routes, host resolver configuration, all internal prefixes and the actual host firewall implementation.
+6. Prove that `slirp4netns` egress sockets are owned by the `devrunner` UID and hit the dedicated nftables output chain. Verify blocked LAN/host destinations and permitted public destinations from an actual disposable runner job.
+7. GitHub App capability and exact organisation permission required for JIT runner configuration.
+8. Required Actions runner writable paths and feasibility of read-only root filesystem/tmpfs.
+9. Practical CPU, memory, PID, storage and job-time limits.
 
 Do not change the existing general or DWH runners as part of this work.
 
@@ -234,4 +252,6 @@ Do not change the existing general or DWH runners as part of this work.
 
 Worf's findings have been incorporated into the architecture. This document is a design remediation, not an implementation or a claim that the controls have been tested.
 
-**Next gate:** complete the host feasibility inspection, resolve any design changes it requires, then return this design and evidence to Worf for independent review before implementation.
+**Remediation update (28 December 2026):** Worf's storage-path concern is addressed by specifying the canonical ZFS child-dataset mountpoint; the storage-driver assumption is corrected to use `fuse-overlayfs` on the ZFS-backed data root; and the network design now specifies host-loopback denial plus an independently managed nftables output policy keyed to the dedicated service UID. These are design decisions, not verified host behaviour.
+
+**Next gate:** complete the expanded host feasibility checks and prove the rootless egress packet path. Return the revised design and test evidence to Worf for independent review before implementation. No host changes or GitHub runner registration are authorised by this document.
