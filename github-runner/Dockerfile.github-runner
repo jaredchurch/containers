@@ -25,7 +25,15 @@ RUN apt-get update && \
         software-properties-common \
         util-linux \
         python3-full \
-        pip && \
+        pip \
+        unzip && \
+    rm -rf /var/lib/apt/lists/*
+
+# Install the current Node.js LTS major for JavaScript-based CI tasks.
+# Node.js includes npm; keep Docker tooling out of this general runner.
+RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - && \
+    apt-get install -y nodejs && \
+    node --version && npm --version && \
     rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p -m 755 /etc/apt/keyrings && \
