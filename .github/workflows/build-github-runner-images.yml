@@ -1,0 +1,44 @@
+name: Build and Push GitHub Runner Images
+
+on:
+  push:
+    paths:
+      - 'github-runner/**'
+      - '.github/workflows/build-github-runner-images.yml'
+      - '.github/workflows/_build-container-dev.yml'
+  workflow_dispatch:
+    inputs:
+      dev_mode:
+        description: 'Build as dev images only (dev tag) even on the main branch'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build:
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/_build-container-dev.yml
+    with:
+      image_name: github-runner
+      context: ./github-runner
+      dockerfile: ./github-runner/Dockerfile.github-runner
+      dev_mode: ${{ github.event_name == 'workflow_dispatch' && inputs.dev_mode }}
+    secrets: inherit
+
+  build-dwh:
+    name: Build DWH runner image
+    needs: build
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/_build-container-dev.yml
+    with:
+      image_name: github-runner-dwh
+      context: ./github-runner
+      dockerfile: ./github-runner/Dockerfile.github-runner-dwh
+      dev_mode: ${{ github.event_name == 'workflow_dispatch' && inputs.dev_mode }}
+      build_args: |
+        RUNNER_BASE_TAG=${{ github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.dev_mode) && 'latest' || 'dev' }}
+    secrets: inherit

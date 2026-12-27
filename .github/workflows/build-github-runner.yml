@@ -1,17 +1,14 @@
-name: Build and Push GitHub Runner Image
+name: Test GitHub Runner
 
 on:
+  pull_request:
+    paths:
+      - 'github-runner/**'
+      - '.github/workflows/build-github-runner.yml'
   push:
     paths:
       - 'github-runner/**'
       - '.github/workflows/build-github-runner.yml'
-  workflow_dispatch:
-    inputs:
-      dev_mode:
-        description: 'Build as dev image only (dev tag) even on the main branch'
-        required: false
-        default: false
-        type: boolean
 
 jobs:
   test:
@@ -23,32 +20,3 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
       - name: Test runner entrypoint lifecycle
         run: sudo sh github-runner/test-entrypoint.sh
-
-  build:
-    needs: test
-    permissions:
-      contents: read
-      packages: write
-    uses: ./.github/workflows/_build-container-dev.yml
-    with:
-      image_name: github-runner
-      context: ./github-runner
-      dockerfile: ./github-runner/Dockerfile.github-runner
-      dev_mode: ${{ github.event_name == 'workflow_dispatch' && inputs.dev_mode }}
-    secrets: inherit
-
-  build-dwh:
-    name: Build DWH runner image
-    needs: build
-    permissions:
-      contents: read
-      packages: write
-    uses: ./.github/workflows/_build-container-dev.yml
-    with:
-      image_name: github-runner-dwh
-      context: ./github-runner
-      dockerfile: ./github-runner/Dockerfile.github-runner-dwh
-      dev_mode: ${{ github.event_name == 'workflow_dispatch' && inputs.dev_mode }}
-      build_args: |
-        RUNNER_BASE_TAG=${{ github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.dev_mode) && 'latest' || 'dev' }}
-    secrets: inherit
